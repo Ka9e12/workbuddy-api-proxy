@@ -28,27 +28,63 @@ const PORT = intEnv('PORT', {default: 3088, min: 1, max: 65535});
 const HOST = process.env.HOST || '0.0.0.0';
 const AUTO_AUTH = false; // FE-based auth, no console auth
 
-// 获取本机内网 IP 地址
+/**
+ * 虚拟网卡的接口名特征。
+ *
+ * Windows 的枚举顺序不固定，Wi-Fi Direct / 移动热点这类虚拟适配器经常排在真实网卡前面，
+ * 而它带的 192.168.137.1 是 ICS 内网段，只有连着本机热点的设备能通。取到它当接入地址就是错的。
+ */
+const VIRTUAL_IFACE_PATTERN = /virtual|vmware|virtualbox|hyper-v|vethernet|tap|loopback|wi-fi direct|wifi direct|bluetooth|蓝牙|tailscale|zerotier|wsl|docker|vpn|tun|ppp/i;
+
+// 真实网卡的优先顺序：无线/有线优先，其余兜底
+const PREFERRED_IFACE_PATTERN = /^(wlan|wi-?fi|无线|以太网|ethernet|eth\d|en\d)/i;
+
+/**
+ * 获取本机内网 IP 地址。
+ *
+ * 过滤虚拟网卡和链路本地地址后，按真实网卡优先排序取第一个。
+ * 这样开机后无论网卡枚举顺序怎么变，拿到的都是同一块网卡的地址。
+ */
 function getLocalIp() {
-    for (const interfaces of Object.values(networkInterfaces())) {
-        for (const iface of interfaces) {
-            if (!iface.internal && iface.family === 'IPv4') {
-                return iface.address;
-            }
+    const candidates = [];
+    for (const [name, interfaces] of Object.entries(networkInterfaces())) {
+        for (const iface of interfaces || []) {
+            if (iface.internal || iface.family !== 'IPv4') continue;
+            // 169.254.x.x 是 DHCP 失败时的链路本地地址，连不通
+            if (iface.address.startsWith('169.254.')) continue;
+            // 192.168.137.x 是 Windows 移动热点/ICS 的固定段，属于虚拟网卡
+            if (iface.address.startsWith('192.168.137.')) continue;
+            if (VIRTUAL_IFACE_PATTERN.test(name)) continue;
+            candidates.push({name, address: iface.address});
         }
     }
-    return null;
+    if (!candidates.length) return null;
+    const preferred = candidates.find(c => PREFERRED_IFACE_PATTERN.test(c.name));
+    return (preferred || candidates[0]).address;
 }
 
 /**
  * 选择对外展示的主机名。
  *
  * 绑定到 loopback 时必须显示 127.0.0.1：此时内网 IP 并不在监听范围内，
- * 打印它等于给一个连不上的地址。绑定 0.0.0.0 时才用内网 IP，方便同网段设备访问。
+ * 打印它等于给一个连不上的地址。
+ *
+ * 绑定 0.0.0.0 时默认仍然推荐 127.0.0.1 —— 本机客户端填 loopback 永远有效，
+ * 不受 DHCP 租约、Wi-Fi 切换、网卡枚举顺序影响。内网 IP 只作为「其他设备」的备选单独展示。
+ * 需要固定对外地址时（如 Tailscale），用 PUBLIC_HOST 显式指定。
  */
 function getDisplayHost() {
     if (HOST === 'localhost' || HOST === '::1' || HOST.startsWith('127.')) return HOST;
-    return getLocalIp() || 'localhost';
+    return process.env.PUBLIC_HOST || '127.0.0.1';
+}
+
+/**
+ * 内网访问地址。绑定 loopback 时没有意义，返回 null。
+ */
+function getLanHost() {
+    if (HOST === 'localhost' || HOST === '::1' || HOST.startsWith('127.')) return null;
+    if (process.env.PUBLIC_HOST) return process.env.PUBLIC_HOST;
+    return getLocalIp();
 }
 
 /**
@@ -281,22 +317,11 @@ async function printBalance() {
  * 打印交互指令帮助
  */
 function printHelp() {
-    const host = getDisplayHost();
-    const base = `http://${host}:${PORT}`;
     console.log('\n========== 控制台指令 ==========');
     console.log('  p/price/价格    查询上游实时模型价格表（国内站/国际站分开列）');
     console.log('  b/balance/余额  查看今日积分消耗与当前余额（按站点分列）');
     console.log('  h/help/帮助     显示本帮助');
     console.log('  q/exit/退出     关闭代理服务');
-    console.log('');
-    console.log('========== 端点清单 ==========');
-    for (const [label, prefix] of [['CodeBuddy', 'codebuddy'], ['Copilot', 'copilot'], ['Relay', 'relay']]) {
-        console.log(`  ${label}`);
-        console.log(`    管理面板   ${base}/${prefix}FE`);
-        console.log(`    OpenAI     ${base}/${prefix}/v1`);
-        console.log(`    Anthropic  ${base}/${prefix}/anthropic`);
-        console.log(`    WS         ws://${host}:${PORT}/${prefix}/v1/responses`);
-    }
     console.log('================================\n');
 }
 
@@ -351,12 +376,19 @@ function startConsoleREPL() {
         server.listen(PORT, HOST, () => {
             const host = getDisplayHost();
             const base = `http://${host}:${PORT}`;
-            // 只打最关键的三行：能打开的面板、接入点、鉴权状态。
+            const lanHost = getLanHost();
+            // 只打最关键的几行：能打开的面板、接入点、鉴权状态。
             // 完整的端点清单（含 WS）用 h 指令随时可查，不必在启动时刷屏。
             console.log();
             console.log(`  ▸ 管理面板   ${base}`);
             console.log(`  ▸ 接入地址   ${base}/codebuddy/anthropic   (Claude Code / DSH)`);
             console.log(`              ${base}/codebuddy/v1            (Codex / OpenAI 兼容)`);
+            console.log('  ▸ 说明       以上是本机推荐地址，固定不变，填一次即可');
+            if (lanHost && lanHost !== host) {
+                const lanBase = `http://${lanHost}:${PORT}`;
+                console.log(`  ▸ 局域网     ${lanBase}/codebuddy/anthropic   (其他设备用，可能随网络变化)`);
+                console.log(`              ${lanBase}/codebuddy/v1`);
+            }
             console.log(`  ▸ 鉴权       ${isAdminAuthEnabled() ? '面板需登录' : '面板免密（建议设 ADMIN_PASSWORD）'} · ${isGatewayAuthEnabled() ? '网关需 Key' : '网关无 Key'}`);
             console.log(`  ▸ 监听       ${HOST}:${PORT}${HOST === '127.0.0.1' || HOST === 'localhost' ? '（仅本机）' : '（局域网可访问）'}`);
             console.log();

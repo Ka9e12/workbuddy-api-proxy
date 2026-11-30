@@ -1240,6 +1240,14 @@
                             </div>
                         </div>
                         <div class="guide-step">
+                            <div class="guide-step-num">!</div>
+                            <div class="guide-step-body">
+                                <div class="guide-step-title">关于接入地址</div>
+                                <div class="guide-step-desc">上面的地址是本机推荐地址（<code>127.0.0.1</code>），固定不变，填一次就不用再改。本机运行 Claude Code、Codex、Cursor 等工具都用它。</div>
+                                <div class="guide-step-desc" id="guideLanNote" style="margin-top:6px;display:none;color:#b45309"></div>
+                            </div>
+                        </div>
+                        <div class="guide-step">
                             <div class="guide-step-num">5</div>
                             <div class="guide-step-body">
                                 <div class="guide-step-title">可用模型</div>
@@ -3101,8 +3109,14 @@
                 modelTestIndex = null;
             }
 
+            // 推荐地址由服务端注入：本机 loopback 永远不变，填一次即可。
+            // 不用 window.location.origin —— 从哪个地址打开面板，就显示哪个地址，
+            // 用户从局域网 IP 打开时会被引导去填一个会变的地址。
+            const RECOMMENDED_BASE_URL = '{{recommendedBaseUrl}}';
+            const LAN_BASE_URL = '{{lanBaseUrl}}';
+
             function updateGuideConfig() {
-                const baseUrl = window.location.origin;
+                const baseUrl = RECOMMENDED_BASE_URL;
                 const el = document.getElementById('guideConfigCode');
                 if (!el) return;
                 el.textContent = `{
@@ -3121,6 +3135,13 @@
                 const responsesUrlEl = document.getElementById('guideResponsesUrl');
                 if (responsesUrlEl) {
                     responsesUrlEl.textContent = `${baseUrl}/codebuddy/v1`;
+                }
+                const lanNoteEl = document.getElementById('guideLanNote');
+                if (lanNoteEl) {
+                    lanNoteEl.style.display = LAN_BASE_URL ? 'block' : 'none';
+                    if (LAN_BASE_URL) {
+                        lanNoteEl.textContent = `其他设备（手机/另一台电脑）请改用 ${LAN_BASE_URL}/codebuddy/v1 或 ${LAN_BASE_URL}/codebuddy/anthropic。该地址由校园网 DHCP 分配，换网络会变；要固定地址可用 Tailscale 并设置 PUBLIC_HOST。`;
+                    }
                 }
             }
 

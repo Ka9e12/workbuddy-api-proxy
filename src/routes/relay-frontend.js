@@ -13,6 +13,7 @@ import {relayStore} from '../services/relay/relay-store.js';
 import {getGatewayApiKeyInfo, regenerateGatewayToken} from '../services/gateway/auth.js';
 import {buildUrl} from '../utils/helpers.js';
 import {gatherAllStats, broadcast} from '../utils/cluster-broadcaster.js';
+import {getRecommendedBaseUrl, getLanBaseUrl} from '../utils/access-host.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -309,7 +310,9 @@ async function handleResetUpstreamRateLimit(req, res) {
  * 管理面板 HTML
  */
 function serveAdminPage(res) {
-    const html = readTemplate('relay-admin.html');
+    let html = readTemplate('relay-admin.html');
+    html = html.replaceAll('{{recommendedBaseUrl}}', getRecommendedBaseUrl());
+    html = html.replaceAll('{{lanBaseUrl}}', getLanBaseUrl() || '');
     res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
     res.end(html);
 }

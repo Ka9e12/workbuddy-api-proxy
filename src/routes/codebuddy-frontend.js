@@ -29,6 +29,7 @@ import {
 } from '../services/gateway/auth.js';
 import {getCodebuddyBaseUrl, getCodebuddyBaseUrlOptions, getEnterpriseBaseUrls, BLOCKED_DOMAINS, isPersonalHost, CODEBUDDY_CLI_VERSION, VENDOR_META, VENDOR_ORDER} from '../services/codebuddy/config.js';
 import {gatherAllStats, broadcast, isClusterMode, getCurrentPort} from '../utils/cluster-broadcaster.js';
+import {getRecommendedBaseUrl, getLanBaseUrl} from '../utils/access-host.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -1171,6 +1172,10 @@ function serveAdminPage(res) {
         .map(({url, label}) => `<option value="${url}">${label}</option>`)
         .join('\n                                ');
     html = html.replaceAll('{{baseUrlOptions}}', optionsHtml);
+    // 接入地址由服务端统一计算，避免面板显示 window.location.origin 时随打开方式变化。
+    // 本机推荐 loopback（永远不变），局域网地址单独作为「其他设备」的备选。
+    html = html.replaceAll('{{recommendedBaseUrl}}', getRecommendedBaseUrl());
+    html = html.replaceAll('{{lanBaseUrl}}', getLanBaseUrl() || '');
     // 面板 HTML 每次都从磁盘重读模板，内容随时可能变；
     // 不给 Cache-Control 的话浏览器会按启发式规则缓存，改完模板刷新看到的还是旧的。
     // no-store 比 no-cache 更彻底：连"带着 ETag 去问一下"都省了，直接要新的。

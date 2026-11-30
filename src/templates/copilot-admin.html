@@ -1065,6 +1065,14 @@
                                 <div class="guide-step-desc" style="margin-top:6px">API Key 使用上方显示的 Key，需在工具中选择 <code>Responses API</code> 模式</div>
                             </div>
                         </div>
+                        <div class="guide-step">
+                            <div class="guide-step-num">!</div>
+                            <div class="guide-step-body">
+                                <div class="guide-step-title">关于接入地址</div>
+                                <div class="guide-step-desc">上面的地址是本机推荐地址（<code>127.0.0.1</code>），固定不变，填一次就不用再改。</div>
+                                <div class="guide-step-desc" id="guideLanNote" style="margin-top:6px;display:none;color:#b45309"></div>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -1367,8 +1375,12 @@
 
             // ==================== 使用指南 ====================
 
+            // 推荐地址由服务端注入：本机 loopback 永远不变，填一次即可。
+            const RECOMMENDED_BASE_URL = '{{recommendedBaseUrl}}';
+            const LAN_BASE_URL = '{{lanBaseUrl}}';
+
             function getBaseUrl() {
-                return window.location.origin;
+                return RECOMMENDED_BASE_URL;
             }
 
             function updateGuideConfig() {
@@ -1391,6 +1403,13 @@
                 const responsesUrlEl = document.getElementById('guideResponsesUrl');
                 if (responsesUrlEl) {
                     responsesUrlEl.textContent = `${baseUrl}/copilot/v1`;
+                }
+                const lanNoteEl = document.getElementById('guideLanNote');
+                if (lanNoteEl) {
+                    lanNoteEl.style.display = LAN_BASE_URL ? 'block' : 'none';
+                    if (LAN_BASE_URL) {
+                        lanNoteEl.textContent = `其他设备（手机/另一台电脑）请改用 ${LAN_BASE_URL}/copilot/v1 或 ${LAN_BASE_URL}/copilot/anthropic。该地址由校园网 DHCP 分配，换网络会变；要固定地址可用 Tailscale 并设置 PUBLIC_HOST。`;
+                    }
                 }
             }
 

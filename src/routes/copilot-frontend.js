@@ -13,6 +13,7 @@ import {getGatewayApiKeyInfo, regenerateGatewayToken} from '../services/gateway/
 import {startDeviceAuth, pollDeviceAuth, clearAuthentication, isAuthenticated} from '../services/copilot/auth.js';
 import {shutdown as shutdownCopilotWsPool} from '../services/copilot/copilot-ws-pool.js';
 import {gatherAllStats, broadcast} from '../utils/cluster-broadcaster.js';
+import {getRecommendedBaseUrl, getLanBaseUrl} from '../utils/access-host.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -242,7 +243,9 @@ async function handleProxyUpdate(req, res) {
  * 管理面板 HTML
  */
 function serveAdminPage(res) {
-    const html = readTemplate('copilot-admin.html');
+    let html = readTemplate('copilot-admin.html');
+    html = html.replaceAll('{{recommendedBaseUrl}}', getRecommendedBaseUrl());
+    html = html.replaceAll('{{lanBaseUrl}}', getLanBaseUrl() || '');
     res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
     res.end(html);
 }
