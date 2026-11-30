@@ -5,6 +5,7 @@
 
 import {credentialStore} from './credential-store.js';
 import {isUpstreamBusyCode, isWafBlockCode} from './api.js';
+import {isNetworkError} from '../../utils/http-client.js';
 import logger from '../../utils/logger.js';
 
 /**
@@ -71,14 +72,29 @@ export function noteUpstreamFailure(error, credIndex, model) {
         logger.warn(`[CodeBuddy] 上游渠道校验拦截（code 11128），不冷却账号 #${credIndex}`);
         return;
     }
+    // 网络/链路层失败：连接被重置、首内容前断流、超时。
+    // 账号本身没问题，是链路抖动（出口节点、NAT、上游负载均衡）。
+    // 罚账号会让一次抖动把健康号打进熔断，反而降低可用性；
+    // 这类失败由上层「换号重试」处理，重试通常就过。
+    if (isNetworkError(error)) {
+        logger.warn(
+            `[CodeBuddy] 链路层失败（${error?.code || error?.message || 'unknown'}），不冷却账号 #${credIndex}`
+        );
+        return;
+    }
 
     // 模型级限流（code 6004）：只冷却该模型，不改账号级冷却，切模型即可用
     if (code === 6004 || code === '6004') {
         tm.markModelCooldown(credIndex, model, tm.constructor.MODEL_COOLDOWN);
         return;
     }
-    if (status === 402) {
-        // 余额不足：硬冷却到次日 04:00
+    if (status === 402 || code === 14018 || code === '14018') {
+        // 余额/额度不足：硬冷却到次日 04:00。
+        //
+        // 14018（Credits exhausted）必须和 402 同等对待：上游把它包装成 429，
+        // 但语义是「这个号没额度了」，不是「请求太频」。按普通 429 只软冷却
+        // 10 分钟的话，每十分钟就会再撞一次空号，白白浪费一次往返，
+        // 还会把真正的可用账号排在它后面。
         tm.markRateLimited(credIndex, tm.constructor.untilNext4AM(), 'balance');
         return;
     }

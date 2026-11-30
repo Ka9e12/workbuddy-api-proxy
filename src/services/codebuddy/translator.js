@@ -23,10 +23,44 @@ import {
 class SSEWriter {
     constructor(res) {
         this.res = res;
+        // 客户端断开后继续写入会抛 ERR_STREAM_WRITE_AFTER_END，
+        // 或让响应流报错并向上游 socket 扩散成 ECONNRESET。
+        // 记住一次断开就够了，之后所有写操作静默跳过。
+        this.closed = false;
+        // 防御式挂载：res 缺失时不应在构造函数里崩溃（调用方还在 writeHead 之后）
+        this.res?.on?.('close', () => {
+            this.closed = true;
+        });
+        this.res?.on?.('error', () => {
+            this.closed = true;
+        });
+    }
+
+    /**
+     * 客户端还接受写入吗？
+     *
+     * Node 的 writableEnded / destroyed 是最终判据；本地 closed 标记覆盖
+     * 「close 事件已触发但状态字段还没更新」的短暂窗口。
+     */
+    isWritable() {
+        const res = this.res;
+        if (!res || this.closed) return false;
+        if (res.writableEnded || res.destroyed) return false;
+        // socket 已销毁时写入同样会报错
+        if (res.socket && res.socket.destroyed) return false;
+        return true;
     }
 
     write(event, data) {
-        this.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        if (!this.isWritable()) return false;
+        try {
+            this.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+            return true;
+        } catch {
+            // 写入失败说明连接已经不可用，标记后不再尝试
+            this.closed = true;
+            return false;
+        }
     }
 }
 
