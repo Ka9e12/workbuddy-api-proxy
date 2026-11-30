@@ -40,6 +40,7 @@ import {credentialStore} from '../services/codebuddy/credential-store.js';
 import {BLOCKED_DOMAINS, getCodebuddyBaseUrl} from '../services/codebuddy/config.js';
 import {handleWSConnection} from '../services/ws/ws-server.js';
 import {intEnv} from '../utils/env.js';
+import {waitForFirstChunk} from '../utils/http-client.js';
 import logger from '../utils/logger.js';
 
 /**
@@ -234,6 +235,17 @@ function accountStreamOutcome({credIndex, model, sessionKey, affinityScope, erro
 function noteNonStreamSuccess(credIndex, model) {
     noteUpstreamSuccess(credIndex);
     if (model) clearModelPermission(credIndex, model);
+}
+
+/**
+ * 等上游首块内容的超时（毫秒）。
+ *
+ * 上游回了 200 头之后，正常情况下第一个数据块很快就到（推理模型还会有
+ * thinking 帧）。这里不能用流空闲阈值（300s）——那是给"中途慢"留的余量；
+ * 等首块是在判断"这个连接还活着吗"，超过一两分钟没动静就该换号重来了。
+ */
+function connectTimeoutForFirstChunk() {
+    return intEnv('CODEBUDDY_FIRST_CHUNK_TIMEOUT_MS', {default: 60 * 1000, min: 0});
 }
 
 /**
@@ -663,20 +675,39 @@ async function handleAnthropicMessages(req, res) {
         openAIPayload.messages = injectBehaviorRules(openAIPayload.messages);
 
         // 选号 + 上游调用；失败时同请求内换号重试（此时尚未 writeHead）
+        //
+        // 流式请求要额外做一件事：**等首块内容**。上游回了 200 头却在吐正文前
+        // 被掐断是实测会发生的偶发故障（出口节点抖动），如果直接 writeHead 再读流，
+        // 这种失败就没法补救，客户端只能看到 200 + 中途 error（DSH 表现为
+        // 「Unhandled stop reason: error」）。在 send 内部等首块，失败即抛错，
+        // 自然走下面的换号重试 —— 此时还没向客户端写任何字节，重试是安全的。
+        let firstChunk = null;
         const outcome = await requestWithFailover({
             req,
             sessionKey,
             model,
             onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
-            send: (credential) =>
-                createChatCompletions(openAIPayload, {
+            send: async (credential) => {
+                // 每次尝试都重置：换号重试时不能残留上一次的字节
+                firstChunk = null;
+                const response = await createChatCompletions(openAIPayload, {
                     credential,
                     conversationId: req.headers['x-conversation-id'],
                     sessionKey,
                     conversationRequestId: req.headers['x-conversation-request-id'],
                     conversationMessageId: req.headers['x-conversation-message-id'],
                     requestId: req.headers['x-request-id']
-                })
+                });
+                if (anthropicPayload.stream) {
+                    const {firstChunk: chunk} = await waitForFirstChunk(response.body, {
+                        timeout: connectTimeoutForFirstChunk(),
+                        // 必须传 request：首内容前断流只会在 req 上发 error
+                        request: response.request
+                    });
+                    firstChunk = chunk;
+                }
+                return response;
+            }
         });
         const response = outcome.response;
         credIndex = outcome.credIndex;
@@ -693,6 +724,30 @@ async function handleAnthropicMessages(req, res) {
             const writer = new SSEWriter(res);
             const state = new ClaudeStreamState(writer);
 
+            const responseBody = response.body;
+
+            // 客户端断开（DSH 取消请求、超时、用户按停止）时必须**主动关掉上游流**。
+            //
+            // 不关的后果：上游继续吐数据，代理继续往已死的 socket 写，
+            // 最终由内核回一个 ECONNRESET 砸在 req 上，日志里出现
+            // 「请求错误: read ECONNRESET」+「Stream error: aborted」——
+            // 看着像上游故障，实际是本地连接泄漏造成的假象，还会污染账号统计。
+            //
+            // 这里用 req.socket 的 'close' 而不是 res 的：res 在 writeHead 之后
+            // 可能已有状态，socket 的 close 才是连接真正断开的信号。
+            let upstreamAborted = false;
+            const onClientGone = () => {
+                if (upstreamAborted) return;
+                upstreamAborted = true;
+                try {
+                    responseBody?.destroy?.();
+                } catch {
+                    /* 已销毁，忽略 */
+                }
+            };
+            res.on('close', onClientGone);
+            req.on('aborted', onClientGone);
+
             let buffer = Buffer.alloc(0);
             let partialTextBuffer = '';
             let streamInputTokens = 0;
@@ -704,9 +759,9 @@ async function handleAnthropicMessages(req, res) {
             let receivedAnyDelta = false;
             let upstreamErrorFrame = null;
 
-            const responseBody = response.body;
-
-            responseBody.on('data', (chunk) => {
+            // 等首块时已经消费掉的字节必须原样喂回来，否则开头的事件会丢
+            // （典型表现：客户端收不到 message_start，或首个 delta 内容缺失）。
+            const consumeChunk = (chunk) => {
                 buffer = Buffer.concat([buffer, chunk]);
 
                 let start = 0;
@@ -817,7 +872,13 @@ async function handleAnthropicMessages(req, res) {
                 if (start > 0) {
                     buffer = buffer.subarray(start);
                 }
-            });
+            };
+
+            // 先处理等首块时已经读到的字节，再挂正常监听
+            if (firstChunk && firstChunk.length > 0) {
+                consumeChunk(firstChunk);
+            }
+            responseBody.on('data', consumeChunk);
 
             responseBody.on('end', () => {
                 if (partialTextBuffer) {
@@ -847,6 +908,22 @@ async function handleAnthropicMessages(req, res) {
             });
 
             responseBody.on('error', (err) => {
+                // 客户端主动断开会让我们 destroy 上游流，这里的 err 是那次销毁的副产物，
+                // 不是上游故障。按普通信息记录，别用 ERROR 吓人，也别归咎账号。
+                if (upstreamAborted) {
+                    logger.info(`[CodeBuddy] 客户端已断开，停止读取上游流: ${err?.code || err?.message || ''}`);
+                    accountStreamOutcome({
+                        credIndex,
+                        model,
+                        sessionKey,
+                        affinityScope: affinityScopeOf(req),
+                        error: err,
+                        aborted: true,
+                        sawUpstreamErrorFrame,
+                        receivedAnyDelta
+                    });
+                    return;
+                }
                 logger.error('Stream error:', err);
                 state.emitErrorText('模型请求异常，请稍后重试。\n' + (err?.message || ''));
                 state.finalStopReason = 'error';

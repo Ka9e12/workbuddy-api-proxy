@@ -51,10 +51,12 @@ test('账号限流/余额不足归到账号，不算模型坏', () => {
 
 test('渠道级错误归到渠道，不算模型坏', () => {
     assert.equal(classifyProbeError(apiError(503, 6021)).status, PROBE_STATUS.BUSY);
-    // 11128 实测是「首条消息不是 system」，不是账号被封
+    // 11128 是 system 内容问题（首条非 system 或开头是身份声明句），不是账号被封。
+    // 这里断言语义而非具体文案：文案会随上游规则更新，语义不该变。
     const waf = classifyProbeError(apiError(400, 11128));
     assert.equal(waf.status, PROBE_STATUS.WAF);
-    assert.match(waf.detail, /首条消息不是 system/);
+    assert.match(waf.detail, /不是账号被封/);
+    assert.match(waf.detail, /system/);
 });
 
 test('网络与超时分开归类，都不算模型坏', () => {

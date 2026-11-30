@@ -56,27 +56,62 @@ export function isNetworkError(err) {
 const POOL_CONFIG = {
     maxSockets: 100,
     maxFreeSockets: 10,
+    // 空闲 socket 最长存活时间（毫秒）。
+    //
+    // **这是 ECONNRESET 的主要来源**：不主动回收空闲连接时，Node 会让它们
+    // 一直留在池里，而上游/中间的 NAT、负载均衡通常在 30-90 秒静默关闭空闲
+    // 连接。代理复用到这种已死的连接时收到 ECONNRESET —— 发生时机取决于
+    // 对端策略，所以表现为「偶发、无法稳定复现」。
+    //
+    // 注意：Node 原生 Agent **没有** freeSocketTimeout 选项（那是
+    // https-proxy-agent 的参数，混用会静默失效）。正确做法是监听 'free'
+    // 事件，给空闲 socket 挂 setTimeout 主动销毁。
+    freeSocketTimeout: 20000,
+    // 正在使用的 socket 超时（首字节前的兜底，实际由 req.setTimeout 精细控制）
     timeout: 60000,
     scheduling: 'fifo'
 };
 
+/**
+ * 给 Agent 挂上空闲连接回收。
+ *
+ * 'free' 事件在 socket 归还池子时触发，此时它不再被任何请求使用，
+ * 挂一个 setTimeout 到期销毁即可。被复用时 Node 会先 clearTimeout，
+ * 不会被误杀。
+ *
+ * @param {import('http').Agent} agent
+ */
+function attachIdleReaper(agent) {
+    agent.on('free', (socket) => {
+        socket.setTimeout(POOL_CONFIG.freeSocketTimeout, () => {
+            // 只销毁仍处于空闲状态的连接：被复用的 socket 状态会变，
+            // 这里再判一次避免误杀正在传输的连接。
+            if (socket.destroyed) return;
+            socket.destroy();
+        });
+    });
+    return agent;
+}
+
 const globalAgents = {
-    http: new http.Agent({
+    http: attachIdleReaper(new http.Agent({
+        keepAlive: true,
+        // 每 15 秒发一次 TCP keep-alive 探测：能在 socket 已被对端关闭时
+        // 尽早发现，而不是等到下次复用时才暴露成 ECONNRESET。
+        keepAliveMsecs: 15000,
+        maxSockets: POOL_CONFIG.maxSockets,
+        maxFreeSockets: POOL_CONFIG.maxFreeSockets,
+        timeout: POOL_CONFIG.timeout,
+        scheduling: POOL_CONFIG.scheduling
+    })),
+    https: attachIdleReaper(new https.Agent({
         keepAlive: true,
         keepAliveMsecs: 15000,
         maxSockets: POOL_CONFIG.maxSockets,
         maxFreeSockets: POOL_CONFIG.maxFreeSockets,
         timeout: POOL_CONFIG.timeout,
         scheduling: POOL_CONFIG.scheduling
-    }),
-    https: new https.Agent({
-        keepAlive: true,
-        keepAliveMsecs: 15000,
-        maxSockets: POOL_CONFIG.maxSockets,
-        maxFreeSockets: POOL_CONFIG.maxFreeSockets,
-        timeout: POOL_CONFIG.timeout,
-        scheduling: POOL_CONFIG.scheduling
-    })
+    }))
 };
 
 const proxyAgentCache = new Map();
@@ -103,15 +138,18 @@ function getProxyAgent(proxyUrl, isHttps, rejectUnauthorized) {
 
     let agent;
     try {
-        const agentOptions = {rejectUnauthorized};
+        const proxyOpts = {rejectUnauthorized};
         if (proxyUrl.startsWith('socks')) {
-            agent = new SocksProxyAgent(proxyUrl, agentOptions);
+            agent = new SocksProxyAgent(proxyUrl, proxyOpts);
         } else {
-            agent = new HttpsProxyAgent(proxyUrl, agentOptions);
+            agent = new HttpsProxyAgent(proxyUrl, proxyOpts);
         }
 
+        // 代理链路同样要限制空闲连接存活：出口节点（尤其机场/代理池）
+        // 往往比直连更早静默关闭空闲连接，复用会直接给 ECONNRESET。
         agent.maxSockets = POOL_CONFIG.maxSockets;
         agent.maxFreeSockets = POOL_CONFIG.maxFreeSockets;
+        attachIdleReaper(agent);
 
         proxyAgentCache.set(cacheKey, agent);
         return agent;
@@ -250,7 +288,11 @@ export function request(url, options = {}) {
             resolve({
                 status: res.statusCode,
                 headers: res.headers,
-                body: responseBody
+                body: responseBody,
+                // 暴露 ClientRequest：上游在响应头之后、首块数据之前重置连接时，
+                // Node 只在 req 上发 error，响应流一个事件都不发。
+                // 调用方要判断「首内容前断流」就必须能监听它。
+                request: req
             });
         });
 
@@ -294,11 +336,26 @@ export function request(url, options = {}) {
         });
 
         req.on('error', (err) => {
-            logger.error(`请求错误: ${err.message} (code: ${err.code || 'unknown'})`);
-            // 只销毁问题 socket，不销毁整个 agent 连接池
-            // 单个坏连接不应导致所有健康 keep-alive 连接被销毁（会引发级联故障）
-            if (req.socket) {
+            // ECONNRESET / EPIPE 这类错误说明连接已不可用，销毁 socket 是必须的，
+            // 否则它会带着坏状态留在 keep-alive 池里，被下一个请求复用后再次报错。
+            // 其余错误（DNS 解析、TLS 握手、已 aborted 的清洗动作）不该动 socket：
+            // 此时 socket 可能属于别的健康请求，销毁会引发级联 ECONNRESET。
+            const socketIsBroken =
+                err.code === 'ECONNRESET' ||
+                err.code === 'EPIPE' ||
+                err.code === 'ECONNABORTED' ||
+                err.code === 'ETIMEDOUT';
+
+            if (socketIsBroken && req.socket) {
                 req.socket.destroy();
+            }
+
+            // 请求已被主动中止（客户端断开 / 超时清理）时，这里的错误是清理动作的副产物，
+            // 不是上游故障。降级为 info，避免把正常的中断混进错误日志。
+            if (req.destroyed && req.aborted) {
+                logger.info(`请求已中止: ${err.message} (code: ${err.code || 'unknown'})`);
+            } else {
+                logger.error(`请求错误: ${err.message} (code: ${err.code || 'unknown'})`);
             }
             done(err);
         });
@@ -352,6 +409,123 @@ export function readBody(stream, timeout = 120000) {
         stream.on('data', onData);
         stream.on('end', onEnd);
         stream.on('error', onError);
+    });
+}
+
+/**
+ * 等上游流出「第一块有效内容」，并把已读到的数据原样交回。
+ *
+ * 为什么需要它
+ * ------------
+ * 流式代理必须在「首内容到达之前」决定是否可以重试。一旦向客户端 writeHead(200)
+ * 并下发了字节，就没法再换号或重连 —— 客户端已经看到 200 了。
+ *
+ * 但上游的失败有两种形态：
+ *   - 建连失败：request 阶段就报错，自然没写头
+ *   - **首内容前断流**：已经回了 200 头，但还没吐任何正文就被掐断
+ *
+ * 第二种最容易出事：如果先 writeHead 再读流，这次失败就只能报错给客户端，
+ * 表现为「本轮运行失败 Unhandled stop reason: error」。而实测这类断流是偶发的
+ * （出口节点抖动），重试一次通常就过。
+ *
+ * 本函数在读任何数据之前不做任何承诺：它只是等第一块数据。
+ * 拿到就 resolve，把这块数据和流一起交回；上游报错/提前结束则 reject，
+ * 让调用方还能走重试路径。
+ *
+ * @param {Readable} stream - 上游响应体
+ * @param {Object} [opts]
+ * @param {number} [opts.timeout=45000] - 等首块的超时（首字节已到，这里等的是首个数据块）
+ * @returns {Promise<{firstChunk: Buffer, rest: Readable}>} rest 已包含 firstChunk 之外的数据
+ */
+export function waitForFirstChunk(stream, {timeout = 45000, request = null} = {}) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let timer = null;
+        const buffered = [];
+
+        const cleanup = () => {
+            if (timer) clearTimeout(timer);
+            stream.off('data', onData);
+            stream.off('end', onEndTracked);
+            stream.off('error', onError);
+            stream.off('aborted', onAborted);
+            stream.off('close', onClose);
+            // 注意：**不要**在这里摘掉 request 的 error 监听。
+            // resolve 之后连接仍可能被重置，那时如果没人接 error，Node 会
+            // 直接抛 'Unhandled error event' 把进程打死。
+            // 由调用方或下面的 resume 逻辑负责长期兜底。
+        };
+        const finish = (err, value) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (err) reject(err);
+            else resolve(value);
+        };
+
+        const onData = (chunk) => {
+            buffered.push(chunk);
+            // 交回「已读到的全部数据」+ 剩余流：调用方用 rest 继续消费，
+            // 不会丢字节，也不需要自己 replay
+            const firstChunk = Buffer.concat(buffered);
+            finish(null, {firstChunk, rest: stream});
+        };
+        const onEnd = () => {
+            // 还没吐任何数据就结束：上游空流，等同失败（不能让客户端看到空 200）
+            const err = new UpstreamNetworkError('Upstream stream ended before first content', 'ECONNRESET');
+            finish(err);
+        };
+        const onError = (err) => {
+            finish(
+                err instanceof UpstreamNetworkError
+                    ? err
+                    : new UpstreamNetworkError(err.message, err.code || err.errno)
+            );
+        };
+        const onAborted = () => {
+            finish(new UpstreamNetworkError('Upstream stream aborted before first content', 'ECONNRESET'));
+        };
+        // 'close' 是比 'aborted' 更可靠的断流信号：http 响应流在连接被
+        // 对端重置时不一定发 aborted，但一定会发 close。没收到 end 就 close
+        // 说明是被掐断，不是正常结束。
+        let ended = false;
+        const onEndTracked = () => {
+            ended = true;
+            onEnd();
+        };
+        const onClose = () => {
+            if (ended || settled) return;
+            finish(new UpstreamNetworkError('Upstream closed before first content', 'ECONNRESET'));
+        };
+        // **最关键的一个监听**：上游在响应头之后、首块数据之前重置连接时，
+        // Node 只会在 ClientRequest 上发 error（ECONNRESET），响应流上一个事件
+        // 都不发（实测 confirmed）。只监听流会永远等下去，表现为请求挂死。
+        const onRequestError = (err) => {
+            finish(
+                err instanceof UpstreamNetworkError
+                    ? err
+                    : new UpstreamNetworkError(err.message, err.code || err.errno)
+            );
+        };
+
+        if (timeout > 0) {
+            timer = setTimeout(() => {
+                const err = new UpstreamNetworkError(
+                    `Upstream produced no content within ${timeout}ms`,
+                    'ETIMEDOUT'
+                );
+                stream.once('error', () => {});
+                if (typeof stream.destroy === 'function') stream.destroy(err);
+                finish(err);
+            }, timeout);
+        }
+
+        stream.on('data', onData);
+        stream.on('end', onEndTracked);
+        stream.on('error', onError);
+        stream.on('aborted', onAborted);
+        stream.on('close', onClose);
+        if (request) request.on('error', onRequestError);
     });
 }
 

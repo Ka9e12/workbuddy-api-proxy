@@ -114,12 +114,15 @@ export function classifyProbeError(error) {
     if (isUpstreamBusyCode(code)) {
         return {status: PROBE_STATUS.BUSY, detail: '推理集群排队已满（code 6021），与模型无关，稍后重试'};
     }
-    // 11128 的真实含义：首条消息不是 system（msg: "first message is not system prompt"）。
-    // 这不是 WAF，也不是账号问题。探针已经带上 system 首条，若还出现说明上游规则又变了。
+    // 11128 有两层含义，都指向 system 内容：
+    //   1. 首条不是 system（旧规则，msg 里带 "first message is not system prompt"）
+    //   2. system 开头命中身份句黑名单（新规则，msg 是 "unapproved channel"）
+    // 探针已带 system 首条，因此出现 11128 基本是第 2 种。正常请求路径会自动剥离
+    // 身份句重放，探针不走那条路，所以这里如实报出，不当作账号问题。
     if (isWafBlockCode(code)) {
         return {
             status: PROBE_STATUS.WAF,
-            detail: '上游拒绝了本次请求（code 11128）。实测该码表示「首条消息不是 system」，不是账号被封'
+            detail: '上游拒绝了本次请求（code 11128）：system 需以 system 角色开头，且开头不能是官方客户端的身份声明句。不是账号被封'
         };
     }
     if (isNetworkError(error)) {
@@ -180,7 +183,11 @@ export async function probeOneModel(credential, model, opts = {}) {
                 // 每个探针独立会话 ID，避免互相污染上游前缀缓存
                 conversationId: `probe-${model}-${startedAt}-${Math.random().toString(36).slice(2, 8)}`,
                 timeout: connectTimeout,
-                idleTimeout
+                idleTimeout,
+                // 探针必须如实反映「原始请求能否通过」，不能走 11128 剥离/折叠降级：
+                // 降级会把失败改写成成功，从而把「这个客户端形态被上游拒收」误报成模型可用；
+                // 而且一次探针变成两次上游请求，会打乱并发节流与结果序列。
+                skipChannelRemediation: true
             }
         );
 

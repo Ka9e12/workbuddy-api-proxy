@@ -7,6 +7,15 @@ import {request, readBody, readJson, isNetworkError} from '../../utils/http-clie
 import {normalizePayload} from '../../transformer/shared-translator.js';
 import logger from '../../utils/logger.js';
 import {desensitizeMessages} from './desensitize.js';
+import {stripIdentityFromPayload} from './identity-strip.js';
+import {foldSystemIntoUser} from './fold-system.js';
+import {
+    strategyKeyAnchor,
+    recallStrategyByKey,
+    rememberStrategyByKey,
+    forgetStrategyByKey,
+    STRATEGY
+} from './channel-strategy.js';
 import {pruneOrphanToolMessages} from './tool-pairing.js';
 import {
     getCodebuddyApiUrl,
@@ -17,6 +26,8 @@ import {
     classifyModelVendor
 } from './config.js';
 import {randomBytes} from 'crypto';
+import {existsSync, mkdirSync, writeFileSync} from 'fs';
+import {join} from 'path';
 import {intEnv} from '../../utils/env.js';
 
 /** CodeBuddy 流空闲超时（毫秒）：两次数据块间隔超过此值即判流卡死。默认 5 分钟，可用环境变量覆盖 */
@@ -69,7 +80,17 @@ function parseUpstreamError(errorBody) {
     if (!errorBody) return {code: null, body: null};
     try {
         const parsed = JSON.parse(errorBody);
-        const code = parsed?.code ?? parsed?.data?.code ?? null;
+        // 上游有多种错误包装形态，业务码藏在不同深度：
+        //   国内站: {"code":11128,"msg":...}
+        //   国际站: {"error":{"data":{"code":14018,"msg":...}}}
+        // 只查前两层会漏掉国际站，导致 code 恒为 null ——
+        // 额度耗尽(14018)因此被误当成普通 429 软冷却，每十分钟重撞一次空号。
+        const code =
+            parsed?.code ??
+            parsed?.data?.code ??
+            parsed?.error?.code ??
+            parsed?.error?.data?.code ??
+            null;
         return {code, body: parsed};
     } catch {
         return {code: null, body: null};
@@ -208,6 +229,135 @@ function replaceKeywords(text) {
         text = text.replaceAll(old, replacement);
     }
     return text;
+}
+
+/**
+ * 剥离请求体里 system 开头的身份句（11128 触发条件）。
+ *
+ * 就地修改传入的 payload，返回剥离量。只动 system/developer，不动 user ——
+ * 用户正文里出现这些句子是正常讨论，改它会扭曲意图。
+ *
+ * @param {Object} payload
+ * @param {string} baseUrl
+ * @returns {{stripped: boolean, bytes: number}}
+ */
+function tryStripIdentity(payload, baseUrl) {
+    try {
+        return stripIdentityFromPayload(payload, {baseUrl});
+    } catch (err) {
+        // 剥离只是缓解手段，失败不应阻断主流程——原样报上游错误更有价值
+        logger.warn(`[CodeBuddy] 身份句剥离失败: ${err.message}`);
+        return {stripped: false, bytes: 0};
+    }
+}
+
+/**
+ * 诊断开关：DEBUG_PAYLOAD_SHAPE=1 时每个请求都打一行指纹。
+ * 默认关闭——只在上游渠道校验（11128）触发时打一行现场指纹。
+ */
+function resolveDebugShape() {
+    const raw = process.env.DEBUG_PAYLOAD_SHAPE;
+    return raw === '1' || raw === 'true';
+}
+
+/**
+ * 诊断开关：DEBUG_PAYLOAD_DUMP=1 时，遇到 11128 把完整请求体落盘。
+ *
+ * 为什么需要它：11128 的触发条件取决于请求的具体内容，只有在最小构造里复现不出来时，
+ * 才需要拿真实请求逐字节比对。请求体含用户代码和对话历史，所以必须显式开启，不能默认落盘。
+ */
+function resolveDebugDump() {
+    const raw = process.env.DEBUG_PAYLOAD_DUMP;
+    return raw === '1' || raw === 'true';
+}
+
+/**
+ * 把触发 11128 的请求体写入 logs/ 下的独立文件（不进标准日志）。
+ *
+ * 用独立文件而非 logger：请求体可达数百 KB，混进日志会淹没正常信息，也不便于单独比对。
+ */
+function dumpPayload(payload, meta = {}) {
+    try {
+        const dir = join(process.cwd(), 'logs');
+        if (!existsSync(dir)) mkdirSync(dir, {recursive: true});
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const file = join(dir, `payload-11128-${stamp}.json`);
+        writeFileSync(
+            file,
+            JSON.stringify({meta, payload}, null, 2),
+            'utf8'
+        );
+        logger.warn(`[CodeBuddy] 11128 请求体已落盘: ${file}`);
+    } catch (err) {
+        logger.warn(`[CodeBuddy] 落盘请求体失败: ${err.message}`);
+    }
+}
+
+/**
+ * 请求体结构指纹。
+ *
+ * 背景：上游 11128（unapproved channel）是客户端身份校验，代理补的请求头都一样，
+ * 差异只能来自请求体。这里只记录"形状"——字段名、条数、长度、是否含某类块，
+ * 不记录任何文本内容，避免把用户代码和密钥上下文写进日志。
+ *
+ * @param {Object} payload - 已 normaliz 的请求体
+ * @returns {string}
+ */
+function describePayloadShape(payload) {
+    if (!payload || typeof payload !== 'object') return 'payload=invalid';
+
+    const messages = Array.isArray(payload.messages) ? payload.messages : [];
+    const roles = messages.map((m) => m?.role || '?');
+
+    // system 是否落在首条：上游对首条 role 敏感，这是最需要看的一项
+    const firstRole = roles[0] || 'none';
+
+    // 内容形态统计：字符串 / 数组（多模态块）各自数量
+    let stringContents = 0;
+    let arrayContents = 0;
+    const blockTypes = new Set();
+    for (const m of messages) {
+        if (typeof m?.content === 'string') stringContents++;
+        else if (Array.isArray(m?.content)) {
+            arrayContents++;
+            for (const b of m.content) {
+                if (b && typeof b === 'object' && b.type) blockTypes.add(b.type);
+            }
+        }
+    }
+
+    const sysMsg = messages.find((m) => m?.role === 'system');
+    const sysText = typeof sysMsg?.content === 'string'
+        ? sysMsg.content
+        : Array.isArray(sysMsg?.content)
+            ? sysMsg.content.map((b) => b?.text || '').join('')
+            : '';
+    // 只判断特征，不打内容：官方 CLI 会在 system 里留产品标识
+    const sysFlags = [
+        sysText.includes('<proxy:thinking>') ? 'hasProxyRules' : null,
+        /codebuddy/i.test(sysText) ? 'sysMentionsCodeBuddy' : null,
+        /claude/i.test(sysText) ? 'sysMentionsClaude' : null
+    ].filter(Boolean);
+
+    const tools = Array.isArray(payload.tools) ? payload.tools : [];
+    const toolNames = tools.map((t) => t?.function?.name || t?.name || '?');
+
+    const parts = [
+        `model=${payload.model || 'none'}`,
+        `msgs=${messages.length}`,
+        `firstRole=${firstRole}`,
+        `roles=${roles.slice(0, 6).join(',')}${roles.length > 6 ? ',…' : ''}`,
+        `content=str:${stringContents}/arr:${arrayContents}`,
+        `blocks=${blockTypes.size ? [...blockTypes].join('|') : 'none'}`,
+        `sysLen=${sysText.length}`,
+        `sysFlags=${sysFlags.length ? sysFlags.join('|') : 'none'}`,
+        `tools=${tools.length}${toolNames.length ? ':' + toolNames.slice(0, 5).join(',') : ''}`,
+        `stream=${payload.stream}`,
+        `max_tokens=${payload.max_tokens ?? 'none'}`,
+        `effort=${payload.reasoning_effort === '' ? "''" : (payload.reasoning_effort || 'none')}`,
+        `keys=${Object.keys(payload).sort().join(',')}`
+    ];
+    return parts.join(' ');
 }
 
 /**
@@ -561,23 +711,141 @@ export async function createChatCompletions(payload, options = {}) {
         `[CodeBuddy]: ${baseUrl}, model: ${payload.model}, effort: ${requestPayload.reasoning_effort || 'high'}, credential: ${userId}`
     );
 
-    const response = await request(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(normalizePayload(requestPayload, {source: 'codebuddy', upstream: baseUrl})),
-        // 首字节超时：只管"发出请求 → 收到响应头"。上游卡住不回话时靠它尽早失败，
-        // 好让上层换号重试；200 一到就解除，不影响后续慢速流式输出。
-        timeout: options.timeout ?? connectTimeoutMs(),
-        // CodeBuddy 只支持流式；reasoning 模型可能长时间只吐 thinking token。
-        // 用较宽的流空闲阈值（默认 300s）避免误杀"深思考"，同时保证真正卡死的流会被中断。
-        idleTimeout: options.idleTimeout ?? idleTimeoutMs()
-    });
+    const normalizedBody = normalizePayload(requestPayload, {source: 'codebuddy', upstream: baseUrl});
+    // 诊断开关：DEBUG_PAYLOAD_SHAPE=1 时每个请求都打一行指纹，用于对比不同客户端的请求形状。
+    // 只打结构特征不打内容 —— 这里含用户代码，落盘不安全。
+    const debugShape = resolveDebugShape();
+    if (debugShape) {
+        logger.warn(`[CodeBuddy] 请求体指纹: ${describePayloadShape(normalizedBody)}`);
+    }
+
+    // 发请求抽成局部函数：11128 时需要改写请求体后重放，逻辑必须可复用。
+    // 两个标志位各守一档，保证每档只试一次 —— 同一档重试两遍没意义，只会白烧请求。
+    let identityStripped = false;
+    let identityFolded = false;
+
+    // 先查策略记忆：同一个客户端形态被拦过一次后，后续请求直接采用有效档位，
+    // 不再「撞墙 → 剥离 → 折叠」重复三步。这是把「先失败再修正」的代价从每请求一次
+    // 降到每个客户端形态一次。
+    //
+    // 键必须在任何改写之前抓取：剥离会把首句删掉，改写后再取就对不上读时的键了。
+    const strategyAnchor = strategyKeyAnchor(normalizedBody);
+    const knownStrategy = recallStrategyByKey(strategyAnchor, baseUrl);
+    if (knownStrategy === STRATEGY.STRIP) {
+        const pre = tryStripIdentity(normalizedBody, baseUrl);
+        if (pre.stripped) {
+            identityStripped = true;
+            logger.debug(`[CodeBuddy] 按记忆预先剥离身份句 ${pre.bytes} 字节`);
+        }
+    } else if (knownStrategy === STRATEGY.FOLD) {
+        if (foldSystemIntoUser(normalizedBody)) {
+            identityFolded = true;
+            logger.debug('[CodeBuddy] 按记忆预先折叠 system 到 user');
+        }
+    }
+
+    const send = (body) =>
+        request(url, {
+            method: 'POST',
+            headers,
+            body,
+            // 首字节超时：只管"发出请求 → 收到响应头"。上游卡住不回话时尽早失败，
+            // 好让上层换号重试；200 一到就解除，不影响后续慢速流式输出。
+            timeout: options.timeout ?? connectTimeoutMs(),
+            // CodeBuddy 只支持流式；reasoning 模型可能长时间只吐 thinking token。
+            // 用较宽的流空闲阈值（默认 300s）避免误杀"深思考"，同时保证真正卡死的流会被中断。
+            idleTimeout: options.idleTimeout ?? idleTimeoutMs()
+        });
+
+    let response = await send(JSON.stringify(normalizedBody));
 
     if (response.status >= 400) {
-        const errorBody = await readBody(response.body);
-        const {code, body: parsedBody} = parseUpstreamError(errorBody);
+        let errorBody = await readBody(response.body);
+        let {code, body: parsedBody} = parseUpstreamError(errorBody);
 
         logger.error(`CodeBuddy API error: ${response.status} - ${errorBody.slice(0, 300)}`);
+
+        // ===== 11128 两级降级 =====
+        //
+        // 上游对 system 做「精确整句」黑名单扫描，命中即回 11128。
+        // 降级分两档，从代价小的往上试，每档只试一次：
+        //
+        //   ① 剥离：只删掉那句身份声明，system 其余内容与优先级原样保留。
+        //   ② 折叠：把整条 system 挪进第一条 user 的 <client_instructions>，
+        //      system 换成一句中性文案。上游不再扫得到身份句，但 system 优先级没了。
+        //
+        // 为什么要留 ②：黑名单是「精确句」，上游随时可能新增。只有 ① 的话，
+        // 新句子一来就直接 400，用户只能等我们更新代码。② 是不依赖具体句子的兜底，
+        // 代价是丢了 system 优先级 —— 但总比整条请求失败好。
+        if (isWafBlockCode(code) && !options.skipChannelRemediation) {
+            // 首次被拦就留证据：降级若最终成功，这条 11128 就没有下文了，
+            // 事后完全不知道上游为什么拦。落盘必须在降级之前。
+            if (resolveDebugDump() && !identityStripped && !identityFolded) {
+                dumpPayload(normalizedBody, {
+                    code,
+                    model: payload.model,
+                    upstream: baseUrl,
+                    phase: 'initial-11128'
+                });
+            }
+
+            // 记忆里的策略这次没生效（说明上游规则变了）：摘掉它，回落到试错
+            if (knownStrategy) {
+                forgetStrategyByKey(strategyAnchor, baseUrl);
+                logger.debug(`[CodeBuddy] 记忆的策略 ${knownStrategy} 未生效，已清除`);
+            }
+
+            // ① 剥离
+            if (!identityStripped) {
+                const stripResult = tryStripIdentity(normalizedBody, baseUrl);
+                if (stripResult.stripped) {
+                    logger.warn(
+                        `[CodeBuddy] 命中 11128，剥离 system 身份句 ${stripResult.bytes} 字节后重放`
+                    );
+                    identityStripped = true;
+                    response = await send(JSON.stringify(normalizedBody));
+                    if (response.status < 400) {
+                        // 记下来：这个客户端形态以后直接剥离，不再先撞墙
+                        rememberStrategyByKey(strategyAnchor, baseUrl, STRATEGY.STRIP);
+                        logger.debug('[CodeBuddy] 已记住策略: strip');
+                        return response;
+                    }
+                    errorBody = await readBody(response.body);
+                    ({code, body: parsedBody} = parseUpstreamError(errorBody));
+                    logger.error(
+                        `[CodeBuddy] 剥离后重放仍失败: ${response.status} - ${errorBody.slice(0, 200)}`
+                    );
+                }
+            }
+
+            // ② 折叠（仅在仍是 11128 时）
+            if (isWafBlockCode(code) && !identityFolded) {
+                const folded = foldSystemIntoUser(normalizedBody);
+                if (folded) {
+                    logger.warn('[CodeBuddy] 剥离不足，改用折叠 system 到 user 重放');
+                    identityFolded = true;
+                    response = await send(JSON.stringify(normalizedBody));
+                    if (response.status < 400) {
+                        // 记下来：下次直接折叠，省掉「撞墙 + 剥离」两步
+                        rememberStrategyByKey(strategyAnchor, baseUrl, STRATEGY.FOLD);
+                        logger.debug('[CodeBuddy] 已记住策略: fold');
+                        return response;
+                    }
+                    errorBody = await readBody(response.body);
+                    ({code, body: parsedBody} = parseUpstreamError(errorBody));
+                    logger.error(
+                        `[CodeBuddy] 折叠后重放仍失败: ${response.status} - ${errorBody.slice(0, 200)}`
+                    );
+                }
+            }
+
+            // 两档都试过仍被拦：留现场指纹与可选落盘，便于后续补黑名单
+            logger.warn(`[CodeBuddy] 11128 现场指纹: ${describePayloadShape(normalizedBody)}`);
+            if (resolveDebugDump()) {
+                dumpPayload(normalizedBody, {code, model: payload.model, upstream: baseUrl});
+            }
+        }
+
         throw new CodeBuddyApiError(
             response.status,
             `CodeBuddy API error: ${response.status} - ${errorBody}`,

@@ -17,3 +17,6 @@ node_modules/
 # Gateway 鉴权密钥和会话密钥
 .gateway/
 
+# 诊断落盘的请求体（含用户代码与对话历史，绝不能提交）
+logs/
+
