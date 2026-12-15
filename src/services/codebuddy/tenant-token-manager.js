@@ -50,6 +50,13 @@ class TenantTokenManager {
         this.failureStreaks = new Map();
         // 软冷却连续次数：index → {count, firstAt, lastAt}（429 指数退避用；与熔断计数独立）
         this.softStreaks = new Map();
+        // 软降级：窗口内连续限流达阈值后临时排到队尾（不改变用户优先级顺序本身），
+        // index → {until, strikes}。成功一次或窗口过期后自动回位。
+        // 与 softStreaks 分开计数：softStreaks 会随冷却自然过期清零，
+        // 那样"恢复后再撞墙"永远凑不够阈值，降级就永远不会触发。
+        this.softDemoted = new Map();
+        // 软降级判定窗口内的连续限流计数：index → {count, firstAt, lastAt}
+        this.demotionStreaks = new Map();
         // 会话失效（401 经 refresh 求证明确 dead）连续计数：index → count。
         // 单次 dead 可能是上游轮换窗口的瞬时拒绝，连续累积到阈值才禁用，
         // 避免一次抖动直接掉一个可用号。持久化时按文件名存，增删凭证下标平移不受影响。
@@ -83,6 +90,10 @@ class TenantTokenManager {
             options.breakerWindowMs ?? intEnv('CODEBUDDY_BREAKER_WINDOW_MS', {default: TenantTokenManager.BREAKER_WINDOW, min: 0});
         this.softWindowMs =
             options.softWindowMs ?? intEnv('CODEBUDDY_SOFT_WINDOW_MS', {default: TenantTokenManager.SOFT_WINDOW, min: 0});
+        // 软降级判定窗口：从最近一次限流起算，窗口内累计达阈值就降队尾；
+        // 窗口过期自动回位（与冷却自然过期无关，所以不会被"恢复后再撞墙"绕开）
+        this.demotionWindowMs =
+            options.demotionWindowMs ?? intEnv('CODEBUDDY_DEMOTE_WINDOW_MS', {default: TenantTokenManager.DEMOTE_WINDOW, min: 0});
 
         // 上次返回的凭证索引（保留以兼容既有调用方）
         this.lastReturnedIndex = null;
@@ -111,6 +122,10 @@ class TenantTokenManager {
     static BREAKER_MAX = 6 * 60 * 60 * 1000;
     /** 会话失效（refresh 反复明确拒绝）累计多少次后禁用凭证 */
     static SESSION_DEAD_THRESHOLD = 3;
+    /** 软降级阈值：窗口内连续限流达多少次后临时排到队尾 */
+    static DEMOTE_THRESHOLD = 2;
+    /** 软降级判定/保持窗口：从最近一次限流起算，窗口过期后自动回位 */
+    static DEMOTE_WINDOW = 30 * 60 * 1000;
     /** 模型级冷却默认时长（5 分钟） */
     static MODEL_COOLDOWN = 5 * 60 * 1000;
     /** 会话粘性绑定默认 TTL（30 分钟） */
@@ -529,7 +544,6 @@ class TenantTokenManager {
         // 惰性清理过期标记
         this._cleanupRateLimited();
         this._cleanupAffinity();
-
         // 作用域过滤必须发生在候选构建阶段，而不是事后 filter：
         // 后面的 currentValidIndices / _pickByPriority / _pickRotate / _pickWeighted
         // 全都依赖这份候选集。
@@ -711,11 +725,18 @@ class TenantTokenManager {
      */
     _pickByPriority(validCredentials) {
         const valid = new Set(validCredentials.map((vc) => vc.index));
+        const ordered = [];
         for (const key of this.priorityOrder) {
             const idx = this.credentials.findIndex((c) => basename(c.filePath) === key);
-            if (idx >= 0 && valid.has(idx)) return idx;
+            if (idx >= 0 && valid.has(idx)) ordered.push(idx);
         }
-        return null;
+        if (ordered.length === 0) return null;
+        // 软降级：被降级的号临时排到有效队列末尾，但不改用户设定的 priorityOrder 本身，
+        // 成功一次或降级窗口过期后自然回到原位。
+        const normal = ordered.filter((idx) => !this.isSoftDemoted(idx));
+        const demoted = ordered.filter((idx) => this.isSoftDemoted(idx));
+        const queue = normal.length > 0 ? [...normal, ...demoted] : ordered;
+        return queue[0];
     }
 
     /**
@@ -943,6 +964,13 @@ class TenantTokenManager {
                 logger.debug(`Cooldown expired for credential #${index} (${rec.reason})`);
             }
         }
+        // 惰性清理过期的软降级（不随冷却过期清，独立窗口）
+        for (const [index, rec] of this.softDemoted) {
+            if (now >= rec.until) {
+                this.softDemoted.delete(index);
+                this.demotionStreaks.delete(index);
+            }
+        }
         // 清理过期的模型级冷却
         for (const [key, rec] of this.modelCooldowns) {
             if (now >= this._modelCooldownExpiry(rec)) {
@@ -1002,16 +1030,18 @@ class TenantTokenManager {
             this.modelSoftStreaks = shiftedModelStreaks;
         }
 
-        for (const map of [this.failureStreaks, this.softStreaks]) {
+        for (const map of [this.failureStreaks, this.softStreaks, this.demotionStreaks, this.softDemoted]) {
             if (map.size === 0) continue;
             const shifted = new Map();
             for (const [key, val] of map) {
                 if (key === removedIndex) continue;
                 shifted.set(key > removedIndex ? key - 1 : key, val);
             }
-            // 泛型平移：只依赖 key，值结构（number → {count, firstAt, lastAt}）变化不影响
+            // 泛型平移：只依赖 key，值结构（number → {count, firstAt, lastAt} / {until, strikes}）变化不影响
             if (map === this.failureStreaks) this.failureStreaks = shifted;
-            else this.softStreaks = shifted;
+            else if (map === this.softStreaks) this.softStreaks = shifted;
+            else if (map === this.demotionStreaks) this.demotionStreaks = shifted;
+            else this.softDemoted = shifted;
         }
 
         if (this.sessionDeadFails.size > 0) {
@@ -1093,6 +1123,7 @@ class TenantTokenManager {
         if (aligned) {
             // 上游给了墙钟：直接对齐，不叠加退避
             this.markModelCooldown(index, model, aligned - now, {resetAt: aligned, source: 'soft'});
+            this.noteSoftDemotion(index, fromFallback);
             return aligned - now;
         }
         const key = `${index}:${model}`;
@@ -1104,6 +1135,7 @@ class TenantTokenManager {
             TenantTokenManager.SOFT_RATE_MAX
         );
         this.markModelCooldown(index, model, duration, {source: 'soft'});
+        this.noteSoftDemotion(index, fromFallback);
         return duration;
     }
 
@@ -1212,6 +1244,7 @@ class TenantTokenManager {
             TenantTokenManager.SOFT_RATE_MAX
         );
         this.markRateLimited(index, duration, 'soft');
+        this.noteSoftDemotion(index, fromFallback);
         return duration;
     }
 
@@ -1302,13 +1335,69 @@ class TenantTokenManager {
     }
 
     /**
-     * 记录一次成功：清零连续失败/软冷却计数
+     * 记录一次软限流命中，推进「软降级」独立计数并在达阈值时降级到队尾
+     *
+     * 为什么不复用 softStreaks：它在冷却自然过期时被清零，而软降级要解决的正是
+     * 「冷却恢复→回到队首→再次撞墙」的抖动，计数必须跨冷却过期保留到窗口结束。
+     * 兜底探测（fromFallback）不推进，避免重试本身把账号越推越后。
+     * @param {number} index
+     * @param {boolean} [fromFallback=false]
+     * @returns {boolean} 本次是否（重新）触发降级
+     */
+    noteSoftDemotion(index, fromFallback = false) {
+        if (fromFallback) return false;
+        if (!Number.isInteger(index) || index < 0 || index >= this.credentials.length) return false;
+        const rec = this._bumpStreak(this.demotionStreaks, index, this.demotionWindowMs);
+        if (rec.count < TenantTokenManager.DEMOTE_THRESHOLD) return false;
+        const until = Date.now() + this.demotionWindowMs;
+        const existing = this.softDemoted.get(index);
+        if (existing && existing.until >= until) return false;
+        this.softDemoted.set(index, {until, strikes: rec.count});
+        const filename = basename(this.credentials[index].filePath);
+        logger.warn(
+            `Credential #${index} (${filename}) 窗口内连续限流 ${rec.count} 次，临时降级到队尾 ${Math.round(this.demotionWindowMs / 1000)}s`
+        );
+        return true;
+    }
+
+    /**
+     * 凭证当前是否处于软降级（排到队尾）状态；过期惰性清理并回位
+     * @param {number} index
+     * @returns {boolean}
+     */
+    isSoftDemoted(index) {
+        const rec = this.softDemoted.get(index);
+        if (!rec) return false;
+        if (Date.now() >= rec.until) {
+            this.softDemoted.delete(index);
+            this.demotionStreaks.delete(index);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 获取软降级剩余时间（供面板展示）
+     * @param {number} index
+     * @returns {{demoted: boolean, remainingMs: number, strikes: number}}
+     */
+    getSoftDemotionInfo(index) {
+        if (!this.isSoftDemoted(index)) return {demoted: false, remainingMs: 0, strikes: 0};
+        const rec = this.softDemoted.get(index);
+        return {demoted: true, remainingMs: Math.max(0, rec.until - Date.now()), strikes: rec.strikes || 0};
+    }
+
+    /**
+     * 记录一次成功：清零连续失败/软冷却计数，并解除软降级
      * @param {number} index
      */
     noteSuccess(index) {
         if (!Number.isInteger(index)) return;
         this.failureStreaks.delete(index);
         this.softStreaks.delete(index);
+        // 成功一次证明账号已恢复，软降级立即回位
+        this.softDemoted.delete(index);
+        this.demotionStreaks.delete(index);
         // 成功调用本身就证明会话仍有效
         this.sessionDeadFails.delete(index);
     }
@@ -1344,6 +1433,8 @@ class TenantTokenManager {
         this.rateLimitedIndexes.delete(index);
         this.failureStreaks.delete(index);
         this.softStreaks.delete(index);
+        this.softDemoted.delete(index);
+        this.demotionStreaks.delete(index);
         this.sessionDeadFails.delete(index);
         for (const key of [...this.modelCooldowns.keys()]) {
             if (String(key).startsWith(`${index}:`)) this.modelCooldowns.delete(key);
@@ -1533,6 +1624,8 @@ class TenantTokenManager {
             this.modelCooldowns.clear();
             this.failureStreaks.clear();
             this.softStreaks.clear();
+            this.softDemoted.clear();
+            this.demotionStreaks.clear();
             this.clearAffinity();
             const filename = basename(this.credentials[index].filePath);
             logger.debug(`Manually selected credential: ${filename} (index: ${index})`);
@@ -1737,6 +1830,10 @@ class TenantTokenManager {
                 rateLimitReason,
                 modelCooldowns,
                 failureStreak,
+                // 软降级：窗口内连续限流达阈值后临时排到队尾（面板展示）
+                isSoftDemoted: this.isSoftDemoted(index),
+                softDemotionRemainingMs: this.getSoftDemotionInfo(index).remainingMs,
+                softDemotionStrikes: this.getSoftDemotionInfo(index).strikes,
                 breakerThreshold: TenantTokenManager.BREAKER_THRESHOLD,
                 priorityRank: this.priorityOrder.length > 0
                     ? this.priorityOrder.indexOf(filename)
@@ -1784,6 +1881,7 @@ class TenantTokenManager {
             rotationCount: this.rotationCount,
             rateLimitedCount: this.rateLimitedIndexes.size,
             modelCooldownCount: this.modelCooldowns.size,
+            softDemotedCount: this.softDemoted.size,
             priorityOrderEnabled: this.priorityOrder.length > 0
         };
     }
