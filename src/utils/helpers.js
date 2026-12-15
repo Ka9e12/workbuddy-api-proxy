@@ -116,6 +116,18 @@ export function cleanJsonSchema(schema) {
 }
 
 /**
+ * 把 token 数格式化为万/亿单位（与面板 formatStat 同口径）
+ * @param {number} n
+ * @returns {string}
+ */
+export function formatTokenCount(n) {
+    const v = Number(n) || 0;
+    if (Math.abs(v) >= 1e8) return (v / 1e8).toFixed(2) + '亿';
+    if (Math.abs(v) >= 1e4) return (v / 1e4).toFixed(2) + '万';
+    return Math.round(v).toLocaleString('en-US');
+}
+
+/**
  * 把时长毫秒数格式化为可读字符串
  * 用于展示 429 冷却剩余时间等场景
  * @param {number} ms - 时长（毫秒）

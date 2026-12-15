@@ -6,7 +6,19 @@
 import {credentialStore} from './credential-store.js';
 import {isUpstreamBusyCode, isWafBlockCode} from './api.js';
 import {isNetworkError} from '../../utils/http-client.js';
+import {extractResetAt} from './reset-time.js';
 import logger from '../../utils/logger.js';
+
+/**
+ * 收集上游错误里可能携带重置时刻的各段文案
+ * @param {Object} error
+ * @returns {string}
+ */
+function collectErrorText(error) {
+    return [error?.message, error?.body?.msg, error?.body?.message, error?.body?.error?.message]
+        .filter(Boolean)
+        .join(' ');
+}
 
 /**
  * 获取下一个可用凭证
@@ -83,9 +95,23 @@ export function noteUpstreamFailure(error, credIndex, model) {
         return;
     }
 
-    // 模型级限流（code 6004）：只冷却该模型，不改账号级冷却，切模型即可用
+    // 401：只有 refresh 求证「明确拒绝」才计会话失效；alive/inconclusive/无结论
+    // 都不罚号（网关瞬时拦截、刷新端点抖动与真失效看起来都是 401）。
+    if (status === 401) {
+        if (error?.refreshVerdict === 'dead') {
+            tm.noteSessionDead(credIndex);
+            return;
+        }
+        logger.warn(
+            `[CodeBuddy] 401 但 refresh 求证未判死（verdict=${error?.refreshVerdict || 'none'}），不罚账号 #${credIndex}`
+        );
+        return;
+    }
+    // 模型级限流（code 6004）：只冷却该模型，不改账号级冷却，切模型即可用。
+    // 上游文案若带「将在 ... 重置」的墙钟，冷却直接对齐该时刻，避免早醒又撞墙。
     if (code === 6004 || code === '6004') {
-        tm.markModelCooldown(credIndex, model, tm.constructor.MODEL_COOLDOWN);
+        const resetAt = extractResetAt(collectErrorText(error));
+        tm.markModelCooldown(credIndex, model, tm.constructor.MODEL_COOLDOWN, {resetAt, source: 'quota'});
         return;
     }
     if (status === 402 || code === 14018 || code === '14018') {
@@ -103,8 +129,16 @@ export function noteUpstreamFailure(error, credIndex, model) {
         return;
     }
     if (status === 429) {
-        // 429 普通软冷却：指数退避（独立于熔断计数）
-        // 若本次选号走的是全池兜底路径，则不推进连续计数（避免重试把账号越推越冷）
+        // 普通 429 也按模型级软冷却：上游多数是「该模型当前挤爆」，
+        // 只锁这个模型，其它模型还能从该号出，不再整号僵住。
+        // 若本次选号走的是全池兜底路径，则不推进连续计数（避免重试把账号越推越冷）。
+        if (model) {
+            const fromFallback = tm.lastPickWasFallback === true;
+            const resetAt = extractResetAt(collectErrorText(error));
+            tm.noteModelSoftRateLimit(credIndex, model, {resetAt, fromFallback});
+            return;
+        }
+        // 没带模型信息时退回账号级软冷却（保持旧行为）
         const fromFallback = tm.lastPickWasFallback === true;
         tm.noteSoftRateLimit(credIndex, {fromFallback});
         return;

@@ -12,7 +12,7 @@ import {fileURLToPath} from 'url';
 import {execFile} from 'child_process';
 import logger from '../utils/logger.js';
 import {credentialStore} from '../services/codebuddy/credential-store.js';
-import {queryAllBillingStatus, performCheckin, getStartupCheckinConfig, setStartupCheckinConfig, getScheduleState} from '../services/codebuddy/billing.js';
+import {queryAllBillingStatus, performCheckin, checkinAllDomestic, getStartupCheckinConfig, setStartupCheckinConfig, getScheduleState} from '../services/codebuddy/billing.js';
 import {queryGrowthOverview, runGrowthDaily, getGrowthCredentials} from '../services/codebuddy/growth.js';
 import {getModelPricing, pickCredentialPerRealm, getModels} from '../services/codebuddy/api.js';
 import {probeAccountModels} from '../services/codebuddy/model-probe.js';
@@ -171,6 +171,8 @@ async function handleStatus(req, res) {
         apiKeyPlain: apiInfo.apiKeyPlain,
         manualSelectedIndex: tm.manualSelectedIndex,
         usage,
+        flashWindows: credentialStore.getFlashWindows(),
+        quotaWindows: credentialStore.getQuotaWindows(),
         cluster: {mode: isClusterMode(), port: getCurrentPort()}
     });
 }
@@ -504,6 +506,7 @@ async function handleTestCredentialModels(req, res) {
                             kind: result.kind || (result.status === 'quota' ? 'quota' : 'forbidden'),
                             code: result.code ?? null,
                             reason: result.detail || '',
+                            resetAt: result.resetAt || 0,
                             email,
                             baseUrl: credential.base_url || ''
                         });
@@ -522,7 +525,7 @@ async function handleTestCredentialModels(req, res) {
         const blocked = Object.fromEntries(
             Array.from(modelPermissionStore.blockedFor(account).entries()).map(([id, rec]) => [
                 id,
-                {reason: rec.reason, kind: rec.kind, code: rec.code}
+                {reason: rec.reason, kind: rec.kind, code: rec.code, resetAt: rec.resetAt || 0}
             ])
         );
         sendEvent('done', {
@@ -1260,14 +1263,6 @@ export async function routeCodebuddyFrontend(req, res) {
         return sendJson(res, 200, {message: '数据已刷新', usage});
     }
 
-    // 重置自定义统计数据
-    if (pathname === '/codebuddyFE/stats/custom-reset' && method === 'POST') {
-        credentialStore.resetCustomStats();
-        await broadcast('stats-reset', {service: 'codebuddy'});
-        const usage = await gatherAllStats('codebuddy');
-        return sendJson(res, 200, {message: '自定义统计数据已重置', usage});
-    }
-
     // 获取每日使用数据
     if (pathname === '/codebuddyFE/stats/daily' && method === 'GET') {
         const urlObj = new URL(req.url, `http://${req.headers.host}`);
@@ -1337,6 +1332,38 @@ export async function routeCodebuddyFrontend(req, res) {
             logger.error('签到失败:', err);
             return sendJson(res, 500, {error: err.message});
         }
+    }
+
+    // 批量签到（NDJSON 逐行回填进度）：每个账号完成即写一行，前端可实时渲染、
+    // 失败保留该行旧值；客户端断开后通过 shouldStop 在下一个账号前中止，
+    // 避免用户关掉页面后后台还在继续打上游。
+    if (pathname === '/codebuddyFE/billing/checkin-batch' && method === 'POST') {
+        let closed = false;
+        res.on('close', () => { closed = true; });
+        res.writeHead(200, {
+            'Content-Type': 'application/x-ndjson; charset=utf-8',
+            'Cache-Control': 'no-cache',
+            'X-Accel-Buffering': 'no'
+        });
+        const writeLine = (obj) => {
+            if (res.writableEnded || closed) return;
+            res.write(JSON.stringify(obj) + '\n');
+        };
+        try {
+            const results = await checkinAllDomestic({
+                force: true,
+                shouldStop: () => closed,
+                onItem: (item, index, total) => {
+                    writeLine({type: 'item', index, total, ...item});
+                }
+            });
+            writeLine({type: 'done', total: results.length});
+        } catch (err) {
+            logger.error('批量签到失败:', err);
+            writeLine({type: 'error', error: err.message});
+        }
+        if (!res.writableEnded) res.end();
+        return;
     }
 
     // 启动自动签到开关配置

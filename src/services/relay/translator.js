@@ -44,6 +44,7 @@ class ClaudeStreamState {
 
         this.messageStarted = false;
         this.messageEnded = false;
+        this.errorEmitted = false;
 
         this.finalStopReason = 'end_turn'; // 默认结束原因
 
@@ -248,6 +249,16 @@ class ClaudeStreamState {
     }
 
     /* ---------- Error ---------- */
+
+    emitError(message, errorType = 'api_error') {
+        if (this.errorEmitted || this.messageEnded) return;
+        this.errorEmitted = true;
+
+        this.writer.write('error', {
+            type: 'error',
+            error: {type: errorType, message}
+        });
+    }
 
     emitErrorText(message) {
         if (this.messageEnded) return;

@@ -107,9 +107,19 @@ test('11128 不冷却账号', async () => {
     });
 });
 
-test('对照：真 429（无 code）仍然冷却账号并推进退避', async () => {
+test('对照：真 429（无 code）只锁当前模型，账号仍可路由', async () => {
     await withManager(1, (tm) => {
         noteUpstreamFailure(new CodeBuddyApiError(429, 'too many requests', {}), 0, 'glm-5.0');
+        assert.equal(tm.isModelCooled(0, 'glm-5.0'), true);
+        assert.equal(tm.isModelCooled(0, 'gpt-5.5'), false);
+        assert.equal(tm.isRateLimited(0), false);
+        assert.equal(tm.modelSoftStreaks.size, 1);
+    });
+});
+
+test('429 未带模型信息时退回账号级软冷却', async () => {
+    await withManager(1, (tm) => {
+        noteUpstreamFailure(new CodeBuddyApiError(429, 'too many requests', {}), 0, undefined);
         assert.equal(tm.isRateLimited(0), true);
         assert.equal(tm.softStreaks.size, 1);
     });

@@ -12,15 +12,16 @@ import {createServer} from './server.js';
 import {isAuthenticated, refreshCopilotToken} from './services/copilot/auth.js';
 import {copilotStore} from './services/copilot/copilot-store.js';
 import {credentialStore} from './services/codebuddy/credential-store.js';
-import {checkinOnStartup, queryCredits, getStartupCheckinConfig, recordScheduleRun} from './services/codebuddy/billing.js';
+import {checkinOnStartup, queryCredits, getStartupCheckinConfig, recordScheduleRun, getBillableCredentials} from './services/codebuddy/billing.js';
 import {runGrowthDaily, getGrowthCredentials} from './services/codebuddy/growth.js';
-import {getModelPricing, pickCredentialPerRealm as pickRealmCredentials} from './services/codebuddy/api.js';
+import {getModelPricing, pickCredentialPerRealm as pickRealmCredentials, realmKeyOf} from './services/codebuddy/api.js';
 import {VENDOR_META, VENDOR_ORDER} from './services/codebuddy/config.js';
 import {relayStore} from './services/relay/relay-store.js';
 import {initGatewayAuth, isAdminAuthEnabled, isGatewayAuthEnabled} from './services/gateway/auth.js';
 import {shutdown as shutdownCopilotWSPool} from './services/copilot/copilot-ws-pool.js';
 import {shutdownWSPool as shutdownRelayWSPool} from './services/relay/api.js';
 import {intEnv} from './utils/env.js';
+import {formatTokenCount} from './utils/helpers.js';
 import logger from './utils/logger.js';
 
 // 配置
@@ -265,49 +266,99 @@ async function printPriceTable() {
 
 /**
  * 打印今日累计积分消耗量与当前积分余额
- * 今日消耗 = 本地 daily_usage 累计（代理统计，不区分站点）
+ * 今日消耗 = 本地 daily_usage 累计，按站点（cn/intl）分账
  * 余额 = 实时查询上游（含分页聚合），国内站与国际站分开列
  */
 async function printBalance() {
-    const targets = pickCredentialPerRealm();
-    if (targets.length === 0) {
+    // 按站点聚合该站全部可计费账号：多账号下只看代表号会严重低估余额与消耗
+    const credentials = getBillableCredentials();
+    if (credentials.length === 0) {
         console.log('⚠ 没有可用的 CodeBuddy 凭证。请先在 /codebuddyFE 添加凭证。');
         return;
     }
 
-    // 今日累计积分消耗量（本地统计）
+    // 今日累计 token 与积分消耗量（本地统计，按站点拆分）
     const now = new Date();
     const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const dayKey = String(now.getDate()).padStart(2, '0');
     const daily = credentialStore.getDailyUsage(monthKey);
     const today = daily[dayKey] || {};
-    const todayCredit = today.credit || 0;
+    const todayByRealm = today.by_realm || {};
+    const realmLabel = {cn: '国内站', intl: '国际站', unknown: '未知站点'};
 
+    const totalInput = today.input_tokens || 0;
+    const totalOutput = today.output_tokens || 0;
     console.log('\n========== 积分余额与今日消耗 ==========');
-    console.log(`今日累计消耗: ${todayCredit.toFixed(2)} credits`);
+    console.log(`今日累计消耗: ${formatTokenCount(totalInput + totalOutput)} tokens`);
     console.log(`今日 API 调用: ${today.api_calls || 0} 次`);
+    for (const realm of ['cn', 'intl']) {
+        const bucket = todayByRealm[realm];
+        if (!bucket) continue;
+        const bucketTokens = (bucket.input_tokens || 0) + (bucket.output_tokens || 0);
+        console.log(
+            `  ${realmLabel[realm]}: ${(bucket.credit || 0).toFixed(2)} credits / ${bucket.api_calls || 0} 次 / ${formatTokenCount(bucketTokens)} tokens`
+        );
+    }
 
-    // 实时查询各站点余额。两边的积分是两套独立的账，不能相加。
-    const realmLabel = {cn: '国内站', intl: '国际站'};
+    // 实时查询各站点余额：该站所有可计费账号逐号查询后求和
+    // 两边的积分是两套独立的账，不能相加。
+    const byRealm = new Map();
+    for (const cred of credentials) {
+        const realm = realmKeyOf(cred);
+        if (!byRealm.has(realm)) byRealm.set(realm, []);
+        byRealm.get(realm).push(cred);
+    }
     console.log('\n正在查询上游实时积分余额...');
-    for (const {realm, credential} of targets) {
-        const label = realmLabel[realm] || realm;
-        try {
-            const summary = await queryCredits(credential);
-            console.log('');
-            console.log(`【${label}】本月`);
-            console.log(`  剩余可用: ${summary.remaining.toFixed(2)} credits`);
-            console.log(`  累计领取: ${summary.capacity.toFixed(2)} credits`);
-            console.log(`  已花费:   ${summary.used.toFixed(2)} credits`);
-            if (summary.soonestExpiry) {
-                const d = summary.soonestExpiry.daysLeft;
-                // 与面板同一套阈值：订阅型包按周期结束算，别把 8 年的订阅到期日打成 2999 天
-                const when = d >= 365 ? '长期有效' : `${Math.floor(d)} 天后`;
-                const kind = summary.soonestExpiry.cycleBased ? '（本月额度清零）' : '';
-                console.log(`  最近作废: ${when}${kind}（那一包还剩 ${summary.soonestExpiry.remain.toFixed(2)}）`);
+    for (const realm of ['cn', 'intl']) {
+        const list = byRealm.get(realm) || [];
+        if (list.length === 0) continue;
+        const label = realmLabel[realm];
+        const totals = {available: 0, used: 0, capacity: 0};
+        let failed = 0;
+        let soonest = null;
+        const expiringAll = [];
+        for (const cred of list) {
+            try {
+                const summary = await queryCredits(cred);
+                totals.available += Number(summary.available) || 0;
+                totals.used += Number(summary.used) || 0;
+                totals.capacity += Number(summary.capacity) || 0;
+                if (summary.soonestExpiry && (!soonest || summary.soonestExpiry.daysLeft < soonest.daysLeft)) {
+                    soonest = summary.soonestExpiry;
+                }
+                if (Array.isArray(summary.expiringPackages)) expiringAll.push(...summary.expiringPackages);
+            } catch (error) {
+                failed++;
             }
-        } catch (error) {
-            console.log(`\n【${label}】⚠ 查询失败: ${error.message}`);
+        }
+        console.log('');
+        console.log(`【${label}】本月（${list.length} 个账号）`);
+        if (failed === list.length) {
+            console.log('  ⚠ 查询失败: 该站全部账号均无法查询上游余额');
+            continue;
+        }
+        // 与面板主卡同口径：当前可用 = 所有未过期还有余额的积分包之和（不是本月新领那几包的剩余）
+        console.log(`  当前可用: ${totals.available.toFixed(2)} credits`);
+        console.log(`  本月已花: ${totals.used.toFixed(2)} credits`);
+        console.log(`  本月领取: ${totals.capacity.toFixed(2)} credits`);
+        if (failed > 0) console.log(`  ⚠ 另有 ${failed} 个账号查询失败，以上合计不含它们`);
+        if (soonest) {
+            const d = soonest.daysLeft;
+            // 与面板同一套阈值：订阅型包按周期结束算，别把 8 年的订阅到期日打成 2999 天
+            const when = d >= 365 ? '长期有效' : `${Math.floor(d)} 天后`;
+            const kind = soonest.cycleBased ? '（本月额度清零）' : '';
+            console.log(`  最近作废: ${when}${kind}（那一包还剩 ${Number(soonest.remain || 0).toFixed(2)}）`);
+        }
+        // 21A 临期提醒：把 72 小时内会作废的积分包逐条列出，避免只看最早一个而漏掉后面几批
+        if (expiringAll.length > 0) {
+            const total = expiringAll.reduce((s, p) => s + Number(p.remain || 0), 0);
+            console.log(`  ⚠ 临期提醒: ${expiringAll.length} 个积分包将在 72 小时内作废，共 ${total.toFixed(2)} 积分，请尽快使用`);
+            for (const p of expiringAll) {
+                const hrs = Number(p.hoursLeft || 0);
+                const left = hrs < 1 ? '不到 1 小时' : hrs < 48 ? `${Math.ceil(hrs)} 小时` : `${Math.floor(hrs / 24)} 天`;
+                const suffix = p.cycleBased ? '（本月额度清零）' : '后作废';
+                console.log(`    - ${p.name || '积分包'}: 剩 ${Number(p.remain || 0).toFixed(2)} 积分，约 ${left}${suffix}`);
+            }
         }
     }
     console.log('=========================================\n');

@@ -33,6 +33,27 @@ const BILLING_STATE_FILE = 'billing_state.json';
 // 积分快照的"待刷新"阈值（毫秒）：10 分钟
 const CREDITS_STALE_MS = 10 * 60 * 1000;
 
+// 21A 权益（新手礼包/异常补偿）状态端点：注意**没有 /v2 前缀**，带 /v2 会 404。
+// 与积分接口同域同头，但路径挂在 /billing/meter/ 下。
+const BENEFIT_STATUS_PATHS = {
+    compensation: '/billing/meter/compensation-status',
+    gift: '/billing/meter/check-gift-claimed'
+};
+
+const BENEFIT_TITLES = {
+    compensation: '模型服务异常补偿',
+    gift: '新人首月赠送'
+};
+
+// 21A 权益临期阈值：3 天内到期视为临期
+export const BENEFIT_URGENT_DAYS = 3;
+
+// 21A 权益状态缓存：活动状态不会频繁变化，面板轮询时避免每号每轮都打两个只读请求
+export const BENEFIT_CACHE_MS = 30 * 60 * 1000;
+
+// 按账号缓存权益查询结果（进程内，不落盘）
+const benefitCache = new Map();
+
 /**
  * 解析数值为非负 number；非法值按 0 处理
  */
@@ -60,17 +81,29 @@ function parseCycleEnd(value) {
 }
 
 /**
+ * 解析积分包当前周期的起始时间（CycleStartTime）
+ * 与 CycleEndTime 同一编码（北京时间字符串），解析失败返回 0。
+ * 包周期的起点就是这笔额度「刷新」的时刻，本月账本要从它开始算。
+ */
+function parseCycleStart(value) {
+    if (!value || typeof value !== 'string') return 0;
+    const ms = Date.parse(value.trim().replace(' ', 'T') + '+08:00');
+    return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
  * 从积分包列表汇总月度额度账本
  *
- * 口径按**包的自然月**切分，不是按"当前持有量"：
- * - 本月领取额度 = 本月创建的所有包面额之和
+ * 口径按**包自己的周期**切分，不是按"当前持有量"，也不是死板的自然月：
+ * - 本月领取额度 = 当前周期内活跃的所有包面额之和
  * - 本月已花费   = 这些包里已经用掉的
  * - 本月剩余     = 这些包里还剩的
  * 三者天然闭环（领取 = 已花 + 剩余），且不受往月存量干扰。
  *
- * 为什么不按"发放后 30 天滚动"算：上游每个包的作废日是发放日 + 约 30 天，
- * 但月初领到的包会在次月作废、月末领到的拖到下下月，滚动口径会把两个月的
- * 账混在一起，既算不清"本月花了多少"，也没法跟签到记录对上。
+ * 「当前周期」= 包自己的 [CycleStartTime, CycleEndTime)：订阅包（体验版/Free Plan）
+ * 是每月 1 日刷新，自然月；签到/裂变包是领取起约 30 天，每个包刷新日各自不同。
+ * 以前按 CreateTime 的月份切，导致上月领取、本月仍在用的包被算进上月，
+ * 本月已花费漏账、本月累计领取也少算——用户要求按刷新日起算，改为周期判定。
  *
  * @param {Array} packages - get-user-resource 返回的 Accounts 数组
  * @param {Date} [now] - 用于确定"本月"，测试可注入
@@ -79,6 +112,7 @@ function parseCycleEnd(value) {
 export function summarizePackages(packages, now = new Date()) {
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
+    const nowMs = now.getTime();
 
     let remain = 0;
     let size = 0;
@@ -87,6 +121,11 @@ export function summarizePackages(packages, now = new Date()) {
     let monthCount = 0;
     let soonestExpiry = null;
     let soonestTs = Infinity;
+    // 21A 临期提醒：72 小时内会作废的积分包（只含有余额且即将到期的包，按到期时间升序）。
+    // 单个 soonestExpiry 只够画「最近一次作废」，提醒需要把所有快过期的钱都列出来，
+    // 否则用户只看得到最早那一个，后面几批快过期的余额仍会被默默清零。
+    const expiringPackages = [];
+    const EXPIRING_WINDOW_MS = 72 * 60 * 60 * 1000;
 
     // 可用余额：账上现在真能花的部分（未过期且还有余额，不按领取月份过滤）。
     // 与本月口径的区别在月初最明显：上月领的包没花完，本月主卡若只算本月新领的
@@ -118,9 +157,13 @@ export function summarizePackages(packages, now = new Date()) {
         allRemaining += r;
         allUsed += u;
 
-        // 本月领取的包才进本月账本
+        // 本月账本按「包刷新日」归属：订阅包（体验版/Free Plan）刷新日是每月 1 日，
+        // 裂变/签到包刷新日是领取时刻，都在 CycleStartTime 里。用 CreateTime 判月份
+        // 会把每月 1 日刷新的订阅包算进领取当月（如 5 月），本月领取/已花全漏掉。
+        const cycleStart = parseCycleStart(p.CycleStartTime);
         const createdAt = Number(p.CreateTime) || 0;
-        const isThisMonth = createdAt >= monthStart && createdAt < monthEnd;
+        const anchor = cycleStart || createdAt;
+        const isThisMonth = anchor >= monthStart && anchor < monthEnd;
         if (isThisMonth) {
             monthCount++;
             remain += r;
@@ -157,6 +200,16 @@ export function summarizePackages(packages, now = new Date()) {
                     cycleBased
                 };
             }
+            if (expiry > now.getTime() && expiry - now.getTime() <= EXPIRING_WINDOW_MS) {
+                expiringPackages.push({
+                    at: expiry,
+                    hoursLeft: (expiry - now.getTime()) / 3600000,
+                    daysLeft: (expiry - now.getTime()) / 86400000,
+                    name: p.PackageName || '积分包',
+                    remain: r,
+                    cycleBased
+                });
+            }
         }
     }
 
@@ -174,6 +227,8 @@ export function summarizePackages(packages, now = new Date()) {
         available,
         availablePackages: availableCount,
         soonestExpiry,
+        // 72 小时内会作废的包（升序），供临期提醒使用
+        expiringPackages: expiringPackages.sort((a, b) => a.at - b.at),
         allTime: {
             capacity: allCapacity,
             remaining: allRemaining,
@@ -229,7 +284,7 @@ function saveBillingState(state, {touchedKeys = null} = {}) {
         const disk = loadBillingState();
         merged = {...disk};
         for (const key of Object.keys(state)) {
-            if (key === '_config' || key === '_schedule') continue;
+            if (key === '_config' || key === '_schedule' || key === '_schedulePolicy') continue;
             if (touchedKeys === null) {
                 // 未声明触碰范围：磁盘有新值就保留，避免用旧快照覆盖他人写入
                 if (!(key in disk)) merged[key] = state[key];
@@ -240,6 +295,7 @@ function saveBillingState(state, {touchedKeys = null} = {}) {
         // 配置段/调度段以内存版本为准（本进程刚读过/写过）
         if (state._config) merged._config = state._config;
         if (state._schedule) merged._schedule = state._schedule;
+        if (state._schedulePolicy) merged._schedulePolicy = state._schedulePolicy;
     }
 
     const tmp = `${file}.tmp.${process.pid}`;
@@ -281,16 +337,28 @@ function billingHeaders(credential) {
  * @returns {string} 形如 https://www.codebuddy.cn/v2/billing/meter/
  */
 function billingBaseFor(credential) {
+    const origin = billingOriginFor(credential);
+    return `${origin}${BILLING_PATH}`;
+}
+
+/**
+ * 解析计费/权益接口的 origin（不带路径）
+ *
+ * 积分接口挂在 /v2/billing/meter/ 下，而权益状态/领取接口挂在 /billing/meter/ 下
+ * （没有 /v2 前缀，带 /v2 会 404）。两者同域，所以共用 origin。
+ * @param {Object} credential
+ * @returns {string} 形如 https://www.codebuddy.cn
+ */
+function billingOriginFor(credential) {
     const baseUrl = String(credential?.base_url || '').trim();
     if (baseUrl) {
         try {
-            const origin = new URL(baseUrl).origin;
-            return `${origin}${BILLING_PATH}`;
+            return new URL(baseUrl).origin;
         } catch {
             // base_url 不合法就落到默认
         }
     }
-    return `https://www.codebuddy.cn${BILLING_PATH}`;
+    return 'https://www.codebuddy.cn';
 }
 
 /**
@@ -379,6 +447,106 @@ export async function queryCredits(credential) {
     }
 
     return summarizePackages(packages);
+}
+
+/**
+ * 解析上游权益时间字段（本地时间 `YYYY-MM-DD HH:MM:SS`，无时区）
+ * 与计费接口的北京时间口径一致，按 +08:00 解析。
+ * @param {*} raw
+ * @returns {number} 毫秒时间戳；无法解析返回 0
+ */
+function parseBenefitTime(raw) {
+    if (!raw || typeof raw !== 'string') return 0;
+    const ms = Date.parse(raw.trim().replace(' ', 'T') + '+08:00');
+    return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * 把上游权益状态汇总成面板/CLI 可用的展示对象（纯函数，便于单测）
+ *
+ * 口径（与参考实现一致）：
+ * - state：claimed 优先（活动结束后 claimed 仍为真）→ claimed；
+ *   active 为真且未领 → claimable；否则 expired
+ * - daysLeft：剩余天数向上取整，最小为 0
+ * - urgent：仅可领且 daysLeft <= BENEFIT_URGENT_DAYS（3 天）
+ * - 已领取/已过期的不进入「可领」列表，但保留在结果里供调试
+ *
+ * @param {Object<string, Object>} rawBenefits - {compensation?: data, gift?: data}
+ * @param {number} [nowMs=Date.now()] - 当前毫秒时间戳
+ * @returns {Array<{kind, title, active, claimed, creditNum, endsAtMs, daysLeft, state, urgent}>}
+ */
+export function summarizeBenefits(rawBenefits, nowMs = Date.now()) {
+    const out = [];
+    for (const kind of Object.keys(BENEFIT_STATUS_PATHS)) {
+        const data = rawBenefits && rawBenefits[kind];
+        if (!data || typeof data !== 'object') continue;
+        const creditNum = Number(data.credit_num) || 0;
+        const endsAtMs = parseBenefitTime(data.end_time);
+        const daysLeft = endsAtMs ? Math.max(0, Math.ceil((endsAtMs - nowMs) / 86400000)) : null;
+        const claimable = Boolean(data.active) && !data.claimed && creditNum > 0;
+        let state = 'expired';
+        if (data.claimed) state = 'claimed';
+        else if (claimable) state = 'claimable';
+        out.push({
+            kind,
+            title: BENEFIT_TITLES[kind] || kind,
+            active: data.active === true,
+            claimed: data.claimed === true,
+            creditNum,
+            endsAtMs,
+            daysLeft,
+            state,
+            urgent: state === 'claimable' && daysLeft !== null && daysLeft <= BENEFIT_URGENT_DAYS
+        });
+    }
+    return out;
+}
+
+/**
+ * 查询单个账号的权益状态（未知补偿/新人礼包）
+ *
+ * 路径不带 /v2 前缀；两个端点并行读取，单个失败不影响另一个。
+ * 结果带 30 分钟进程内缓存，避免面板轮询时每号每轮都打两个请求。
+ * @param {Object} credential
+ * @param {Object} [options]
+ * @param {number} [options.now]
+ * @param {boolean} [options.useCache=true]
+ * @returns {Promise<{benefits: Array, updatedAt: number}>}
+ */
+export async function queryCredentialBenefits(credential, {now = Date.now(), useCache = true} = {}) {
+    if (!credential || !credential.bearer_token) return {benefits: [], updatedAt: now};
+    const cacheKey = credential.user_id || credential.email || credential.bearer_token.slice(-16);
+    if (useCache) {
+        const hit = benefitCache.get(cacheKey);
+        if (hit && now - hit.updatedAt < BENEFIT_CACHE_MS) return hit;
+    }
+
+    const read = async (kind) => {
+        try {
+            const response = await request(billingOriginFor(credential) + BENEFIT_STATUS_PATHS[kind], {
+                method: 'POST',
+                headers: billingHeaders(credential),
+                body: '{}',
+                timeout: 20000
+            });
+            if (response.status !== 200) return undefined;
+            const raw = await readBody(response.body);
+            const json = JSON.parse(raw);
+            if (!json || typeof json !== 'object' || json.code !== 0) return undefined;
+            return json.data || {};
+        } catch {
+            // 单端点失败吞掉，不影响另一个；权益查询失败也不应拖垮积分查询
+            return undefined;
+        }
+    };
+
+    const [compensation, gift] = await Promise.all([read('compensation'), read('gift')]);
+    const result = {
+        benefits: summarizeBenefits({compensation, gift}, now),
+        updatedAt: now
+    };
+    benefitCache.set(cacheKey, result);
+    return result;
 }
 
 /**
@@ -571,13 +739,36 @@ export function getScheduleState() {
 }
 
 /**
+ * 读取定时任务治理策略状态（失败退避 / 429 暂停）
+ * @returns {Object}
+ */
+export function getSchedulePolicy() {
+    const state = loadBillingState();
+    const policy = state._schedulePolicy;
+    return policy && typeof policy === 'object' ? policy : {};
+}
+
+/**
+ * 保存定时任务治理策略状态（写前重读合并，只覆盖 _schedulePolicy 段）
+ * @param {Object} policy
+ */
+export function saveSchedulePolicy(policy) {
+    const state = loadBillingState();
+    state._schedulePolicy = policy && typeof policy === 'object' ? policy : {};
+    saveBillingState(state);
+}
+
+/**
  * 遍历所有国内站凭证执行签到（幂等：本地 checkinDate 日粒度 + performCheckin 内部再查上游）
  * @param {Object} [opts]
  * @param {boolean} [opts.force=false] - true 时忽略"启动自动签到"开关门控
  *   （供独立定时脚本使用：定时任务本身就是显式意图，不应再受启动开关限制）
+ * @param {Function} [opts.onItem] - 每完成一个账号回调一次 (result, index, total)，
+ *   供批量签到以 NDJSON 逐行回填进度；回调异常不影响签到流程
+ * @param {Function} [opts.shouldStop] - 返回 true 时在下一个账号前中止（客户端取消批量签到）
  * @returns {Promise<Array<{userId, checked, message}>>}
  */
-export async function checkinAllDomestic({force = false} = {}) {
+export async function checkinAllDomestic({force = false, onItem, shouldStop} = {}) {
     // 非强制且开关关闭则跳过
     if (!force && !getStartupCheckinConfig()) {
         return [];
@@ -589,26 +780,44 @@ export async function checkinAllDomestic({force = false} = {}) {
     const results = [];
     const touched = new Set();
 
-    for (const cred of credentials) {
+    // 回调只用于进度回填，任何异常都不能中断签到流程
+    const emit = (result, index) => {
+        if (typeof onItem !== 'function') return;
+        try {
+            onItem(result, index, credentials.length);
+        } catch {
+            // 忽略进度回调异常
+        }
+    };
+
+    for (let i = 0; i < credentials.length; i++) {
+        if (typeof shouldStop === 'function' && shouldStop()) break;
+        const cred = credentials[i];
         const userId = cred.user_id || 'unknown';
         const rec = state[userId] || {};
         // 今日已签，跳过
         if (rec.checkinDate === today) {
-            results.push({userId, checked: true, message: '今日已签到，跳过'});
+            const skipped = {userId, checked: true, message: '今日已签到，跳过'};
+            results.push(skipped);
+            emit(skipped, i);
             continue;
         }
 
         try {
             const result = await performCheckin(cred);
-            state[userId] = {...rec, checkinDate: today, lastCheckinResult: result.message};
-            results.push({userId, checked: result.checked, message: result.message});
+            const item = {userId, checked: result.checked, message: result.message};
+            state[userId] = {...rec, checkinDate: today, lastCheckinResult: item.message};
+            results.push(item);
             touched.add(userId);
             logger.info(`[CodeBuddy billing] 签到 user=${userId}: ${result.message}`);
+            emit(item, i);
         } catch (err) {
+            const item = {userId, checked: false, message: err.message};
             state[userId] = {...rec, lastCheckinResult: err.message};
-            results.push({userId, checked: false, message: err.message});
+            results.push(item);
             touched.add(userId);
             logger.warn(`[CodeBuddy billing] 签到失败 user=${userId}: ${err.message}`);
+            emit(item, i);
         }
     }
 
@@ -658,6 +867,10 @@ export async function queryAllBillingStatus() {
             available: rec.available ?? null,
             availablePackages: rec.availablePackages ?? null,
             soonestExpiry: rec.soonestExpiry ?? null,
+            // 21A：72 小时内会作废的积分包列表（旧快照无此字段时按空数组处理）
+            expiringPackages: Array.isArray(rec.expiringPackages) ? rec.expiringPackages : [],
+            // 21A：权益（新人礼包等）状态；仅国内个人站有，查询失败时为空数组
+            benefits: [],
             month: rec.month ?? null,
             monthLabel: rec.monthLabel ?? null,
             allTime: rec.allTime ?? null,
@@ -678,6 +891,7 @@ export async function queryAllBillingStatus() {
             entry.available = summary.available;
             entry.availablePackages = summary.availablePackages;
             entry.soonestExpiry = summary.soonestExpiry;
+            entry.expiringPackages = summary.expiringPackages || [];
             entry.month = summary.month;
             entry.monthLabel = summary.monthLabel;
             entry.allTime = summary.allTime;
@@ -700,12 +914,21 @@ export async function queryAllBillingStatus() {
             } catch {
                 // 忽略签到状态查询失败
             }
+
+            // 21A：权益状态（新人礼包/异常补偿）同样只有国内个人站有
+            try {
+                const benefitResult = await queryCredentialBenefits(cred);
+                entry.benefits = benefitResult.benefits;
+            } catch {
+                // 权益查询失败不影响积分展示
+            }
         }
 
         results.push(entry);
     }
 
     // 统一写一次文件，避免循环内频繁读写及并发覆盖
-    saveBillingState(state);
+    // 必须声明 touchedKeys：否则 saveBillingState 会保留磁盘旧值，积分快照永远落不了盘
+    saveBillingState(state, {touchedKeys: new Set(credentials.map((c) => c.user_id || 'unknown'))});
     return results;
 }

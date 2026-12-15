@@ -14,6 +14,7 @@
 
 import {createChatCompletions, aggregateStreamResponse, isUpstreamBusyCode, isWafBlockCode} from './api.js';
 import {isNetworkError} from '../../utils/http-client.js';
+import {extractResetAt} from './reset-time.js';
 import logger from '../../utils/logger.js';
 
 /** 单个探针的首字节超时：卡死的模型不该拖住整轮 */
@@ -83,11 +84,20 @@ export function classifyProbeError(error) {
     // 额度用完：不是「不可用」，是「今天用完了」。单独一个状态，
     // 面板不会把它标灰，用户也不会以为模型坏了。
     if (code === 6004 || code === '6004') {
+        const resetAt = extractResetAt(message);
         const reset = message.match(/将在\s*(.+?)\s*重置/);
         return {
             status: PROBE_STATUS.QUOTA,
             kind: 'quota',
-            detail: reset ? `今日额度已用完，${reset[1]} 重置` : '今日额度已用完，稍后会自动恢复'
+            resetAt,
+            detail: reset
+                ? `今日额度已用完，${reset[1]} 重置`
+                : resetAt
+                  ? (() => {
+                        const d = new Date(resetAt);
+                        return `今日额度已用完，${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} 重置`;
+                    })()
+                  : '今日额度已用完，稍后会自动恢复'
         };
     }
     // 11102 有两种含义，靠 message 区分：权限不足 vs 模型不存在
@@ -205,16 +215,16 @@ export async function probeOneModel(credential, model, opts = {}) {
         }
         return build(PROBE_STATUS.OK, model, hasFinish ? `finish: ${aggregated.finishReason}` : '收到内容', startedAt, aggregated.usage);
     } catch (error) {
-        const {status, detail, kind} = classifyProbeError(error);
+        const {status, detail, kind, resetAt} = classifyProbeError(error);
         logger.debug(`[CodeBuddy probe] ${model} → ${status}: ${detail}`);
-        return build(status, model, detail, startedAt, null, error?.code ?? null, kind ?? null);
+        return build(status, model, detail, startedAt, null, error?.code ?? null, kind ?? null, resetAt || 0);
     }
 }
 
 /**
  * 组装单条结果
  */
-function build(status, model, detail, startedAt, usage, code = null, kind = null) {
+function build(status, model, detail, startedAt, usage, code = null, kind = null, resetAt = 0) {
     const meta = STATUS_META[status] || STATUS_META[PROBE_STATUS.ERROR];
     return {
         model,
@@ -226,6 +236,8 @@ function build(status, model, detail, startedAt, usage, code = null, kind = null
         // 不同 kind 的缓存时长和在面板上的展示都不一样。
         code,
         kind,
+        // 上游给出的重置时刻（毫秒），额度类模型据此对齐墙钟而不是固定 30 分钟
+        resetAt: resetAt || 0,
         detail,
         elapsedMs: Date.now() - startedAt,
         credit: usage?.credit || 0

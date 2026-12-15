@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import {once} from 'node:events';
 import {request, isNetworkError, UpstreamIdleTimeout} from '../src/utils/http-client.js';
 
 /**
@@ -136,6 +137,74 @@ test('回归：未传 idleTimeout 时请求超时语义不变（首字节超时�
             () => request(`http://127.0.0.1:${port}/x`, {method: 'GET', timeout: 80}),
             (err) => isNetworkError(err)
         );
+    } finally {
+        server.closeAllConnections?.();
+        await new Promise((r) => server.close(r));
+    }
+});
+
+/**
+ * 回归：keep-alive 连接反复归还池子不能累积 'timeout' 监听器。
+ * 曾经的实现在每次 free 时传一个新的 setTimeout 回调，Node 的 setTimeout 内部
+ * 用 once('timeout', cb) 注册，导致每复用一次多一个监听器，超过 10 个就报
+ * MaxListenersExceededWarning，且连接复用后传输阶段超时会触发所有旧回调误杀连接。
+ */
+test('回归：keep-alive 反复复用后 timeout 监听器不累积', async () => {
+    const warnings = [];
+    const onWarning = (w) => warnings.push(`${w.name}: ${w.message}`);
+    process.on('warning', onWarning);
+    const server = http.createServer((req, res) => {
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end('{"ok":true}');
+    });
+    let connections = 0;
+    server.on('connection', () => connections++);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+    try {
+        let seen = null;
+        for (let i = 0; i < 12; i++) {
+            const resp = await request(`http://127.0.0.1:${port}/x`, {method: 'GET', timeout: 5000});
+            seen = resp.request.socket;
+            for await (const _ of resp.body) { /* drain */ }
+            // 连接归还后（'timeout' 监听器只剩 Agent 自带的那一个），计数不应随复用次数增长
+            assert.ok(seen.listenerCount('timeout') <= 2,
+                `第 ${i + 1} 次请求归还后 timeout 监听器数应保持常数，实际 ${seen.listenerCount('timeout')}`);
+        }
+        // 应当复用了同一条连接，而不是每次新建
+        assert.equal(connections, 1, 'keep-alive 应复用连接（否则测试的是新建而非归还）');
+        assert.deepEqual(warnings, [], `不应出现 listeners 泄漏警告: ${warnings.join('; ')}`);
+    } finally {
+        process.off('warning', onWarning);
+        server.closeAllConnections?.();
+        await new Promise((r) => server.close(r));
+    }
+});
+
+/**
+ * 回归：空闲连接到期应被回收，且回收后不再占池子。
+ * 保证去掉 setTimeout 回调后仍依赖 Node Agent 自带的 onTimeout 正确销毁空闲 socket。
+ */
+test('回归：空闲 socket 到期被 Agent 回收', async () => {
+    const server = http.createServer((req, res) => {
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end('{"ok":true}');
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+    try {
+        const resp = await request(`http://127.0.0.1:${port}/x`, {method: 'GET', timeout: 5000});
+        const agent = resp.request.agent;
+        const socket = resp.request.socket;
+        const freed = once(agent, 'free');
+        for await (const _ of resp.body) { /* drain */ }
+        await freed;
+        assert.equal(Object.values(agent.freeSockets).flat().includes(socket), true, '连接归还后应在 freeSockets 中');
+        // 把空闲阈值缩短，模拟 freeSocketTimeout 到期
+        socket.setTimeout(30);
+        await new Promise((r) => setTimeout(r, 120));
+        assert.equal(socket.destroyed, true, '空闲到期后 socket 应被销毁');
+        assert.equal(Object.values(agent.freeSockets).flat().includes(socket), false, '销毁后应从 freeSockets 移除');
     } finally {
         server.closeAllConnections?.();
         await new Promise((r) => server.close(r));

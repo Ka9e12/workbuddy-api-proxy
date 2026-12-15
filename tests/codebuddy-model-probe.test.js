@@ -22,6 +22,17 @@ test('6004 是「今日额度用完」，不是模型不可用', () => {
     assert.notEqual(v.status, PROBE_STATUS.MODEL_UNAVAILABLE);
 });
 
+test('6004 探测结果带出上游重置时刻 resetAt', () => {
+    const future = Date.now() + 2 * 60 * 60 * 1000;
+    const pad = (n) => String(n).padStart(2, '0');
+    const cst = new Date(future + 8 * 3600 * 1000);
+    const stamp = `${cst.getUTCFullYear()}-${pad(cst.getUTCMonth() + 1)}-${pad(cst.getUTCDate())} ${pad(cst.getUTCHours())}:${pad(cst.getUTCMinutes())}:${pad(cst.getUTCSeconds())} UTC+8`;
+    const v = classifyProbeError(apiError(429, 6004, `您的使用量已超出频率限制，将在 ${stamp} 重置`));
+    assert.equal(v.status, PROBE_STATUS.QUOTA);
+    assert.ok(v.resetAt > 0, '探测归类应带出 resetAt');
+    assert.ok(Math.abs(v.resetAt - future) <= 2000, `resetAt 应接近给定时刻，差 ${v.resetAt - future}ms`);
+});
+
 test('11102 按 message 区分权限与模型缺失', () => {
     const forbidden = classifyProbeError(apiError(400, 11102, 'model [x] is only available for authorized users'));
     assert.equal(forbidden.status, PROBE_STATUS.MODEL_UNAVAILABLE);

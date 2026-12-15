@@ -24,7 +24,7 @@ import logger from '../../utils/logger.js';
  * @param {function} options.handleRequest - 请求处理函数
  *   签名: async (payload, authResult) => AsyncIterable<{type, data}> | {eventStream: AsyncIterable, conn?: object}
  * @param {http.IncomingMessage} options.req - 原始 HTTP 请求（用于鉴权）
- * @param {function} [options.onUsage] - 用量记录回调 (inputTokens, outputTokens, cacheHitTokens, model) => void
+ * @param {function} [options.onUsage] - 用量记录回调 (inputTokens, outputTokens, cacheHitTokens, model, {credit}) => void
  * @param {function} [options.onClose] - 连接关闭回调
  */
 export function handleWSConnection(clientWs, options) {
@@ -127,6 +127,7 @@ async function _processRequest(clientWs, message, authResult, handleRequest, ctx
     let inputTokens = 0;
     let outputTokens = 0;
     let cacheHitTokens = 0;
+    let credit = 0;
     let model = 'unknown';
 
     try {
@@ -160,6 +161,7 @@ async function _processRequest(clientWs, message, authResult, handleRequest, ctx
                 inputTokens = usage.input_tokens || 0;
                 outputTokens = usage.output_tokens || 0;
                 cacheHitTokens = usage.input_tokens_details?.cached_tokens || 0;
+                credit = Number(usage.credit) || 0;
             }
             if (event.type === 'response.created' && event.data?.response?.model) {
                 model = event.data.response.model;
@@ -193,7 +195,7 @@ async function _processRequest(clientWs, message, authResult, handleRequest, ctx
 
         // 记录用量
         if (ctx.onUsage && (inputTokens > 0 || outputTokens > 0)) {
-            ctx.onUsage(inputTokens, outputTokens, cacheHitTokens, model);
+            ctx.onUsage(inputTokens, outputTokens, cacheHitTokens, model, {credit});
         }
 
         ctx.setProcessing(false);

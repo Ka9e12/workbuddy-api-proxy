@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {shouldFailover, resolveMaxAttempts, DEFAULT_MAX_ATTEMPTS} from '../src/services/codebuddy/failover.js';
+import {
+    shouldFailover,
+    resolveMaxAttempts,
+    resolveFailoverDelay,
+    DEFAULT_MAX_ATTEMPTS,
+    DEFAULT_FAILOVER_DELAY_MS
+} from '../src/services/codebuddy/failover.js';
 import {UpstreamNetworkError, UpstreamIdleTimeout} from '../src/utils/http-client.js';
 
 /**
@@ -77,4 +83,20 @@ test('配置非法时回落到默认值', () => {
 
 test('默认尝试次数是 2（首次 + 一次换号）', () => {
     assert.equal(DEFAULT_MAX_ATTEMPTS, 2);
+});
+
+test('11128：池子里没有其它站点可用号时不换号（同站换号无效）', () => {
+    assert.equal(shouldFailover(apiError(400, 11128), {otherSiteAvailable: false}), false);
+    assert.equal(shouldFailover(apiError(400, 11128), {otherSiteAvailable: true}), true);
+    // 未传上下文时保持原有行为
+    assert.equal(shouldFailover(apiError(400, 11128)), true);
+});
+
+test('换号间隔默认 2 秒，非法配置回落默认值', () => {
+    assert.equal(DEFAULT_FAILOVER_DELAY_MS, 2000);
+    assert.equal(resolveFailoverDelay(undefined), 2000);
+    assert.equal(resolveFailoverDelay(NaN), 2000);
+    assert.equal(resolveFailoverDelay(-1), 2000);
+    assert.equal(resolveFailoverDelay(0), 0);
+    assert.equal(resolveFailoverDelay(500), 500);
 });

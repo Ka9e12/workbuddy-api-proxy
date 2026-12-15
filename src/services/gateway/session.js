@@ -12,10 +12,42 @@ import {intEnv} from '../../utils/env.js';
 
 const GATEWAY_DIR = '.gateway';
 const SESSION_SECRET_FILE = 'session_secret';
+const SESSION_EPOCH_FILE = 'session_epoch';
 const COOKIE_NAME = 'cap_session';
 const DEFAULT_MAX_AGE = 86400000; // 24 小时
 
 let sessionSecret = null;
+let sessionEpoch = null;
+
+/**
+ * 读取会话吊销纪元（改密后写入新值，旧 token 的签名随之失效）。
+ * 文件不存在返回空串（兼容旧部署）。
+ * @returns {string}
+ */
+function getSessionEpoch() {
+    if (sessionEpoch !== null) return sessionEpoch;
+    const baseDir = join(process.cwd(), GATEWAY_DIR);
+    const epochFile = join(baseDir, SESSION_EPOCH_FILE);
+    if (existsSync(epochFile)) {
+        try {
+            sessionEpoch = readFileSync(epochFile, 'utf8').trim();
+            return sessionEpoch;
+        } catch {
+            /* fallthrough */
+        }
+    }
+    sessionEpoch = '';
+    return sessionEpoch;
+}
+
+/**
+ * 从磁盘重新加载会话纪元（集群同步用：其他 worker 改密后调用）。
+ */
+export function reloadSessionEpoch() {
+    sessionEpoch = null;
+    getSessionEpoch();
+    logger.info('Session epoch reloaded from disk');
+}
 
 /**
  * 获取或生成 SESSION_SECRET
@@ -55,6 +87,27 @@ function getSessionSecret() {
 }
 
 /**
+ * 吊销全部已签发会话：写入新的吊销纪元并写回磁盘。
+ * 无状态 token 的签名里混入纪元值，纪元一变旧 cookie 全部失效；
+ * 换用磁盘文件而非内存随机值，保证集群多 worker 共享同一纪元。
+ * @returns {boolean}
+ */
+export function revokeAllSessions() {
+    const baseDir = join(process.cwd(), GATEWAY_DIR);
+    const epochFile = join(baseDir, SESSION_EPOCH_FILE);
+    const fresh = `${Date.now()}-${randomBytes(8).toString('hex')}`;
+    try {
+        if (!existsSync(baseDir)) mkdirSync(baseDir, {recursive: true});
+        writeFileSync(epochFile, fresh, 'utf8');
+    } catch (err) {
+        logger.warn(`写入 session epoch 失败: ${err.message}`);
+    }
+    sessionEpoch = fresh;
+    logger.info('All admin sessions revoked (session epoch rotated)');
+    return true;
+}
+
+/**
  * 获取 session 最大有效期（毫秒）
  * @returns {number}
  */
@@ -69,7 +122,9 @@ function getMaxAge() {
  */
 function sign(payload) {
     const secret = getSessionSecret();
-    return createHmac('sha256', secret).update(payload).digest('hex');
+    const epoch = getSessionEpoch();
+    // 把吊销纪元混入签名数据，epoch 一变旧 signature 必然校验失败
+    return createHmac('sha256', secret).update(`${epoch}|${payload}`).digest('hex');
 }
 
 /**

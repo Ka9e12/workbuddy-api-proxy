@@ -331,7 +331,26 @@
             .model-realm:last-child {
                 margin-bottom: 0;
             }
-            /* 到期倒计时：3 天内红、7 天内黄 */
+            /* 21A 临期提醒：72 小时内作废的积分包，顶部横幅 + 账号行内提示 */
+            .expiring-alert {
+                margin-bottom: 12px;
+                padding: 10px 12px;
+                background: #fef2f2;
+                border: 1px solid #fecaca;
+                border-left: 4px solid #ef4444;
+                border-radius: 8px;
+                font-size: 0.8rem;
+                color: #991b1b;
+                line-height: 1.7;
+            }
+            .expiring-alert strong {
+                color: #b91c1c;
+            }
+            .expiring-line {
+                font-size: 0.75rem;
+                color: #b91c1c;
+                margin: 4px 0 0;
+            }
             .badge-expiry {
                 background: #e5e7eb;
                 color: #4b5563;
@@ -502,6 +521,71 @@
                 font-size: 0.85rem;
                 color: #6b7280;
                 margin-top: 6px;
+            }
+            .realm-stats-block {
+                margin-bottom: 14px;
+            }
+            .realm-columns {
+                display: flex;
+                flex-direction: column;
+                gap: 20px;
+            }
+            .realm-column {
+                min-width: 0;
+            }
+            .realm-column .chart-container {
+                height: 280px;
+                margin-top: 8px;
+            }
+            .flash-quota {
+                margin: 8px 0 4px;
+                padding: 8px 10px;
+                background: #f8fafc;
+                border: 1px solid #e5e7eb;
+                border-radius: 6px;
+                font-size: 0.78rem;
+                color: #374151;
+            }
+            .flash-quota .quota-track {
+                height: 6px;
+            }
+            .flash-quota-title {
+                display: flex;
+                justify-content: space-between;
+                align-items: baseline;
+                gap: 8px;
+                margin-bottom: 4px;
+            }
+            .flash-quota-title strong {
+                font-size: 0.8rem;
+                color: #6d28d9;
+            }
+            /* sg 汇总卡用青色系，避免和 flash 的紫色卡片混在一起 */
+            .flash-quota.sg-quota .flash-quota-title strong {
+                color: #0e7490;
+            }
+            .flash-quota-meta {
+                font-size: 0.72rem;
+                color: #6b7280;
+                margin-top: 4px;
+                display: flex;
+                justify-content: space-between;
+                gap: 8px;
+                flex-wrap: wrap;
+            }
+            .realm-stats-title {
+                font-size: 0.9rem;
+                font-weight: 600;
+                color: #374151;
+                margin-bottom: 8px;
+                display: flex;
+                align-items: baseline;
+                gap: 8px;
+            }
+            .realm-host {
+                font-size: 0.75rem;
+                font-weight: 400;
+                color: #9ca3af;
             }
             .usage-card-header {
                 display: flex;
@@ -730,10 +814,24 @@
             let modelTestModels = [];
             /** 成长中心数据（只有猫猫旅行状态），合并进积分板块展示 */
             let growthCache = [];
+            /** 积分面板世代号：每次刷新递增，响应回来时不是最新则丢弃，防止旧请求覆盖新数据 */
+            let billingGeneration = 0;
+            /** 是否已成功渲染过一次积分数据：首次加载显示「查询中」，之后刷新保留旧值 */
+            let billingHasData = false;
+            /** 进行中的批量签到 AbortController；存在即表示正在跑，可再次点击取消 */
+            let billingBatchController = null;
             let currentMonth = '';
-            let apiCallsChartInstance = null;
-            let tokensChartInstance = null;
-            let creditChartInstance = null;
+            /** ECharts 实例表（elId -> instance），供重复渲染复用与 resize */
+            const chartInstances = {};
+            /** 国际站 flash 24h 窗口（来自 /codebuddyFE/status 的 flashWindows，按账号分账） */
+            let flashWindowsState = {};
+            /** 上游 usage.quota 回报的权威窗口（来自 /codebuddyFE/status 的 quotaWindows，按账号分账） */
+            let quotaWindowsState = null;
+            /** 账号文件名 -> 展示名（邮箱/用户名），供统计面板按账号展示 */
+            let credentialDisplayMap = {};
+            let lastIntlModelSeries = null;
+            /** 国际站所有账号当前可用积分合计（来自 billing/status），供 flash-sg 月预估换算 tokens */
+            let intlCreditSummary = null;
 
             function showToast(message, type = 'success') {
                 const toast = document.getElementById('toast');
@@ -749,6 +847,8 @@
                     const response = await fetch(API_BASE + '/status');
                     const data = await response.json();
                     manualSelectedIndex = data.manualSelectedIndex;
+                    flashWindowsState = data.flashWindows || {};
+                    quotaWindowsState = data.quotaWindows || null;
 
                     // Render the page with status data
                     renderTenantPage({
@@ -756,11 +856,6 @@
                         apiKeyPlain: data.apiKeyPlain,
                         credentialCount: data.credentialCount,
                         hasCredentials: data.hasCredentials,
-                        customApiCallCount: data.usage?.custom_api_call_count || 0,
-                        customInputTokens: data.usage?.custom_input_tokens || 0,
-                        customOutputTokens: data.usage?.custom_output_tokens || 0,
-                        customCacheHitTokens: data.usage?.custom_cache_hit_tokens || 0,
-                        customCredit: data.usage?.custom_credit || 0,
                         cluster: data.cluster
                     });
 
@@ -825,7 +920,8 @@
                         `/codebuddyFE/stats/daily?month=${currentMonth}`
                     );
                     const result = await response.json();
-                    renderCharts(result.data || {}, currentMonth);
+                    const data = result.data || {};
+                    renderCharts(data, currentMonth);
                 } catch (error) {
                     console.error('加载每日数据失败:', error);
                 }
@@ -844,11 +940,15 @@
                     daysInMonth = Math.min(daysInMonth, now.getDate());
                 }
                 const dates = [];
-                const apiCallsData = [];
-                const inputTokensData = [];
-                const outputTokensData = [];
-                const cacheHitTokensData = [];
-                const creditData = [];
+                // 分站序列：老数据没有 by_realm，单独累计到 unknown，不混进国内/国际站
+                const realmSeries = {cn: {calls: [], input: [], output: [], cache: [], credit: []}, intl: {calls: [], input: [], output: [], cache: [], credit: []}};
+                // 国际站按模型拆账：v4.1-flash 有约 5000 万 token 的上限，sg 正常展示
+                const intlModelSeries = {};
+                let unknownCalls = 0;
+                let unknownInput = 0;
+                let unknownOutput = 0;
+                let unknownCache = 0;
+                let unknownCredit = 0;
 
                 for (let d = 1; d <= daysInMonth; d++) {
                     const dayKey = String(d).padStart(2, '0');
@@ -860,262 +960,390 @@
                         credit: 0
                     };
                     dates.push(d);
-                    apiCallsData.push(dayData.api_calls);
-                    inputTokensData.push(dayData.input_tokens);
-                    outputTokensData.push(dayData.output_tokens);
-                    cacheHitTokensData.push(dayData.cache_hit_tokens || 0);
-                    creditData.push(dayData.credit || 0);
-                }
-
-                // 按月份聚合更新统计卡片
-                const totalApiCalls = apiCallsData.reduce((s, v) => s + v, 0);
-                const totalInputTokens = inputTokensData.reduce((s, v) => s + v, 0);
-                const totalOutputTokens = outputTokensData.reduce((s, v) => s + v, 0);
-                const totalTokens = totalInputTokens + totalOutputTokens;
-                const totalCacheHitTokens = cacheHitTokensData.reduce((s, v) => s + v, 0);
-                const totalCredit = creditData.reduce((s, v) => s + v, 0);
-                const callEl = document.getElementById('apiCallCount');
-                if (callEl) {
-                    callEl.textContent = formatStat(totalApiCalls);
-                    callEl.title = new Intl.NumberFormat('zh-CN').format(totalApiCalls);
-                }
-                const inEl = document.getElementById('inputTokensCount');
-                if (inEl) {
-                    inEl.textContent = formatStat(totalInputTokens);
-                    inEl.title = new Intl.NumberFormat('zh-CN').format(totalInputTokens);
-                }
-                const outEl = document.getElementById('outputTokensCount');
-                if (outEl) {
-                    outEl.textContent = formatStat(totalOutputTokens);
-                    outEl.title = new Intl.NumberFormat('zh-CN').format(totalOutputTokens);
-                }
-                const cacheHitEl = document.getElementById('cacheHitTokensCount');
-                if (cacheHitEl) {
-                    cacheHitEl.textContent = formatStat(totalCacheHitTokens);
-                    cacheHitEl.title = new Intl.NumberFormat('zh-CN').format(totalCacheHitTokens);
-                }
-                const cacheRateEl = document.getElementById('cacheHitRate');
-                if (cacheRateEl) {
-                    const cacheRate =
-                        totalInputTokens > 0 ? Math.min(100, Math.round((totalCacheHitTokens / totalInputTokens) * 100)) : 0;
-                    cacheRateEl.textContent = cacheRate + '%';
-                    cacheRateEl.title = cacheRate + '%';
-                }
-                const creditEl = document.getElementById('creditCount');
-                if (creditEl) {
-                    creditEl.textContent = totalCredit.toFixed(2);
-                    creditEl.title = totalCredit.toFixed(2);
-                }
-
-                // 折线图 - API请求次数
-                const apiCallsEl = document.getElementById('apiCallsChart');
-                if (apiCallsEl) {
-                    if (!apiCallsChartInstance) {
-                        apiCallsChartInstance = echarts.init(apiCallsEl);
+                    const byRealm = dayData.by_realm || {};
+                    for (const realm of ['cn', 'intl']) {
+                        const b = byRealm[realm] || {};
+                        realmSeries[realm].calls.push(b.api_calls || 0);
+                        realmSeries[realm].input.push(b.input_tokens || 0);
+                        realmSeries[realm].output.push(b.output_tokens || 0);
+                        realmSeries[realm].cache.push(b.cache_hit_tokens || 0);
+                        realmSeries[realm].credit.push(b.credit || 0);
                     }
-                    apiCallsChartInstance.setOption(
-                        {
-                            title: {text: 'API 请求次数', left: 'left', textStyle: {fontSize: 14, color: '#374151'}},
-                            tooltip: {
-                                trigger: 'axis',
-                                formatter: function (params) {
-                                    const p = params[0];
-                                    const day = String(p.dataIndex + 1).padStart(2, '0');
-                                    return `<b>${monthKey}-${day}</b><br/>请求次数 ${p.value}`;
-                                }
-                            },
-                            grid: {left: '50px', right: '30px', top: '70px', bottom: '30px'},
-                            xAxis: {type: 'category', data: dates, name: '日', axisLabel: {fontSize: 11}},
-                            yAxis: {type: 'value', name: '次', axisLabel: {fontSize: 11}, splitNumber: 2},
-                            series: [
-                                {
-                                    type: 'line',
-                                    data: apiCallsData,
-                                    smooth: true,
-                                    showSymbol: false,
-                                    emphasis: {focus: 'series', itemStyle: {color: '#667eea'}},
-                                    areaStyle: {opacity: 0.15},
-                                    lineStyle: {color: '#667eea', width: 2},
-                                    itemStyle: {color: '#667eea'}
-                                }
-                            ]
-                        },
-                        true
-                    );
+                    const intlModels = byRealm.intl?.by_model || {};
+                    // 先为已见过的模型补齐到当天（缺的补 0），再写入当天数据，
+                    // 这样新模型首次出现时前面的日期也有对应长度的 0，不会错位
+                    for (const [modelName, ms] of Object.entries(intlModelSeries)) {
+                        while (ms.input.length < dates.length - 1) {
+                            ms.input.push(0);
+                            ms.output.push(0);
+                            ms.cache.push(0);
+                            ms.credit.push(0);
+                        }
+                    }
+                    for (const [modelName, mb] of Object.entries(intlModels)) {
+                        if (!mb || typeof mb !== 'object') continue;
+                        if (!intlModelSeries[modelName]) {
+                            intlModelSeries[modelName] = {
+                                input: new Array(dates.length - 1).fill(0),
+                                output: new Array(dates.length - 1).fill(0),
+                                cache: new Array(dates.length - 1).fill(0),
+                                credit: new Array(dates.length - 1).fill(0)
+                            };
+                        }
+                        intlModelSeries[modelName].input.push(mb.input_tokens || 0);
+                        intlModelSeries[modelName].output.push(mb.output_tokens || 0);
+                        intlModelSeries[modelName].cache.push(mb.cache_hit_tokens || 0);
+                        intlModelSeries[modelName].credit.push(mb.credit || 0);
+                    }
+                    for (const [modelName, ms] of Object.entries(intlModelSeries)) {
+                        if (ms.input.length < dates.length) {
+                            ms.input.push(0);
+                            ms.output.push(0);
+                            ms.cache.push(0);
+                            ms.credit.push(0);
+                        }
+                    }
+                    // 当日总数里没有被 by_realm 覆盖的部分（老数据整天没有 by_realm）归未知
+                    const knownCalls = (byRealm.cn?.api_calls || 0) + (byRealm.intl?.api_calls || 0);
+                    const knownInput = (byRealm.cn?.input_tokens || 0) + (byRealm.intl?.input_tokens || 0);
+                    const knownOutput = (byRealm.cn?.output_tokens || 0) + (byRealm.intl?.output_tokens || 0);
+                    const knownCache = (byRealm.cn?.cache_hit_tokens || 0) + (byRealm.intl?.cache_hit_tokens || 0);
+                    const knownCredit = (byRealm.cn?.credit || 0) + (byRealm.intl?.credit || 0);
+                    const unkCalls = Math.max(0, (dayData.api_calls || 0) - knownCalls);
+                    const unkInput = Math.max(0, (dayData.input_tokens || 0) - knownInput);
+                    const unkOutput = Math.max(0, (dayData.output_tokens || 0) - knownOutput);
+                    const unkCache = Math.max(0, (dayData.cache_hit_tokens || 0) - knownCache);
+                    const unkCredit = Math.max(0, (dayData.credit || 0) - knownCredit);
+                    unknownCalls += unkCalls;
+                    unknownInput += unkInput;
+                    unknownOutput += unkOutput;
+                    unknownCache += unkCache;
+                    unknownCredit += unkCredit;
                 }
 
-                // 柱状图 - Tokens（堆叠：缓存命中/未命中/输出）
-                const tokensEl = document.getElementById('tokensChart');
-                if (tokensEl) {
-                    if (!tokensChartInstance) {
-                        tokensChartInstance = echarts.init(tokensEl);
-                    }
-                    tokensChartInstance.setOption(
-                        {
-                            title: {text: 'Tokens 使用量', left: 'left', textStyle: {fontSize: 14, color: '#374151'}},
-                            tooltip: {
-                                trigger: 'axis',
-                                extraCssText: 'min-width: 300px',
-                                formatter: function (params) {
-                                    const day = String(params[0].dataIndex + 1).padStart(2, '0');
-                                    const barColors = ['#a0dcfd', '#60b3fe', '#0c70f3'];
-                                    const totalAll = params.reduce((s, p) => s + p.value, 0);
-                                    let tip = `<div style="display:flex;justify-content:space-between"><b>${monthKey}-${day}</b><b>${formatNumber(totalAll)} tokens</b></div>`;
-                                    params.forEach((p, i) => {
-                                        tip += `<div style="display:flex;justify-content:space-between;align-items:center"><span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${barColors[i]};margin-right:4px;vertical-align:middle"></span>${p.seriesName}</span><span>${formatNumber(p.value)} tokens</span></div>`;
-                                    });
-                                    return tip;
-                                }
-                            },
-                            legend: {
-                                data: ['输入(命中缓存)', '输入(未命中缓存)', '输出'],
-                                top: '30px',
-                                right: '0',
-                                textStyle: {fontSize: 12}
-                            },
-                            grid: {left: '80px', right: '30px', top: '70px', bottom: '30px'},
-                            xAxis: {type: 'category', data: dates, name: '日', axisLabel: {fontSize: 11}},
-                            yAxis: {type: 'value', name: 'Tokens', axisLabel: {fontSize: 11}, splitNumber: 1},
-                            series: [
-                                {
-                                    name: '输入(命中缓存)',
-                                    type: 'bar',
-                                    stack: 'total',
-                                    data: cacheHitTokensData,
-                                    itemStyle: {color: '#a0dcfd'}
-                                },
-                                {
-                                    name: '输入(未命中缓存)',
-                                    type: 'bar',
-                                    stack: 'total',
-                                    data: inputTokensData.map((v, i) => v - (cacheHitTokensData[i] || 0)),
-                                    itemStyle: {color: '#60b3fe'}
-                                },
-                                {
-                                    name: '输出',
-                                    type: 'bar',
-                                    stack: 'total',
-                                    data: outputTokensData,
-                                    itemStyle: {color: '#0c70f3'}
-                                }
-                            ]
-                        },
-                        true
-                    );
+                // 分站卡片按站点各自聚合
+                const updateText = (id, text, title) => {
+                    const el = document.getElementById(id);
+                    if (!el) return;
+                    el.textContent = text;
+                    el.title = title !== undefined ? title : text;
+                };
+                const setRealmStats = (realm, data) => {
+                    const calls = data.calls.reduce((s, v) => s + v, 0);
+                    const input = data.input.reduce((s, v) => s + v, 0);
+                    const output = data.output.reduce((s, v) => s + v, 0);
+                    const cache = data.cache.reduce((s, v) => s + v, 0);
+                    const credit = data.credit.reduce((s, v) => s + v, 0);
+                    updateText(`${realm}ApiCallCount`, formatStat(calls), formatNumber(calls));
+                    updateText(`${realm}InputTokensCount`, formatStat(input), formatNumber(input));
+                    updateText(`${realm}OutputTokensCount`, formatStat(output), formatNumber(output));
+                    updateText(`${realm}CacheHitTokensCount`, formatStat(cache), formatNumber(cache));
+                    const rate = input > 0 ? Math.min(100, Math.round((cache / input) * 100)) : 0;
+                    updateText(`${realm}CacheHitRate`, rate + '%', rate + '%');
+                    updateText(`${realm}CreditCount`, credit.toFixed(2), credit.toFixed(2));
+                };
+                setRealmStats('cn', realmSeries.cn);
+                setRealmStats('intl', realmSeries.intl);
+                const unknownEl = document.getElementById('realmStatsUnknown');
+                if (unknownEl) {
+                    const hasUnknown = unknownCalls > 0 || unknownInput > 0 || unknownOutput > 0 || unknownCredit > 0;
+                    unknownEl.style.display = hasUnknown ? 'block' : 'none';
+                    unknownEl.textContent = hasUnknown
+                        ? `未按站点记录的用量（旧数据）：${unknownCalls} 次调用 / ${formatStat(unknownInput)} 输入 tokens / ${formatStat(unknownOutput)} 输出 tokens / ${unknownCredit.toFixed(2)} 积分`
+                        : '';
                 }
 
-                // 柱状图 - 日 CodeBuddy 积分
-                const creditEl2 = document.getElementById('creditChart');
-                if (creditEl2) {
-                    if (!creditChartInstance) {
-                        creditChartInstance = echarts.init(creditEl2);
-                    }
-                    creditChartInstance.setOption(
-                        {
-                            title: {text: '日 CodeBuddy 积分', left: 'left', textStyle: {fontSize: 14, color: '#374151'}},
-                            tooltip: {
-                                trigger: 'axis',
-                                formatter: function (params) {
-                                    const p = params[0];
-                                    const day = String(p.dataIndex + 1).padStart(2, '0');
-                                    return `<b>${monthKey}-${day}</b><br/>CodeBuddy 积分 ${p.value.toFixed(2)}`;
-                                }
-                            },
-                            grid: {left: '80px', right: '30px', top: '70px', bottom: '30px'},
-                            xAxis: {type: 'category', data: dates, name: '日', axisLabel: {fontSize: 11}},
-                            yAxis: {type: 'value', name: 'CodeBuddy 积分', axisLabel: {fontSize: 11}, splitNumber: 3},
-                            series: [
-                                {
-                                    type: 'bar',
-                                    data: creditData,
-                                    itemStyle: {
-                                        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-                                            {offset: 0, color: '#f59e0b'},
-                                            {offset: 1, color: '#f97316'}
-                                        ])
-                                    }
-                                }
-                            ]
-                        },
-                        true
-                    );
-                }
+                lastIntlModelSeries = intlModelSeries;
+                renderIntlFlashQuota(intlModelSeries, monthKey);
+                // 柱状图 - Tokens（左右两栏：左国际站、右国内站，各站内再分命中/未命中/输出）
+                renderRealmTokensChart({
+                    elId: 'intlTokensChart',
+                    title: '国际站 Tokens 使用量',
+                    monthKey,
+                    dates,
+                    realmSeries,
+                    realm: 'intl',
+                    label: '国际站',
+                    colors: ['#c7b9f0', '#9b87e8', '#6d28d9'],
+                    modelSeries: intlModelSeries
+                });
+                renderRealmTokensChart({
+                    elId: 'cnTokensChart',
+                    title: '国内站 Tokens 使用量',
+                    monthKey,
+                    dates,
+                    realmSeries,
+                    realm: 'cn',
+                    label: '国内站',
+                    colors: ['#a0dcfd', '#60b3fe', '#0c70f3']
+                });
             }
 
-            async function resetCustomStats() {
-                if (!confirm('确定要重置自定义统计数据吗？此操作不可撤销。')) return;
-                try {
-                    const response = await fetch(`/codebuddyFE/stats/custom-reset`, {
-                        method: 'POST'
-                    });
-                    if (response.ok) {
-                        showToast('自定义统计数据已重置');
-                        refreshApiStats();
-                    } else {
-                        throw new Error('重置失败');
-                    }
-                } catch (error) {
-                    showToast('重置失败: ' + error.message, 'error');
+            const FLASH_TOKEN_LIMIT = 50000000;
+            const FLASH_MODEL_NAME = 'deepseek-v4.1-flash';
+            const FLASH_SG_MODEL_NAME = 'deepseek-v4.1-flash-sg';
+            /**
+             * flash-sg 单位 token 积分成本的回退值（积分 / 百万 tokens）。
+             * 取自 2026-12 国际站实测：39.97 credits / 14,200,622 tokens ≈ 2.815 credits/百万 tokens。
+             * 有本月实测样本时优先用实测值，月初样本不足时才回退到这里。
+             */
+            const FLASH_SG_FALLBACK_CREDITS_PER_MTOKEN = 2.815;
+
+            function sumModelTokens(modelData, field) {
+                if (!modelData || !Array.isArray(modelData[field])) return 0;
+                return modelData[field].reduce((s, v) => s + v, 0);
+            }
+
+            /**
+             * 国际站 v4.1-flash 的 24h 窗口额度：首次使用开始计时，满 24 小时重置。
+             * 多账号各自独立计：每个账号一行卡片。
+             * 优先展示上游 usage.quota 回报的权威额度（percent 为上游已用百分比，resetAt 为上游重置时刻）；
+             * 没有上游回报时回退到本地 flash_window.json 估算（按账号）。
+             * 窗口内已用 = 输入 + 输出（输入含缓存命中部分，不重复计）。
+             */
+            function renderIntlFlashQuota(intlModelSeries, monthKey) {
+                const host = document.getElementById('intlFlashQuota');
+                if (!host) return;
+                const fmtTime = (ts) => {
+                    const d = new Date(ts);
+                    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+                };
+                // 国际站账号集合：凭证列表里的 intl 账号 + 窗口数据里出现过的账号
+                const accountSet = new Set();
+                for (const [key, info] of Object.entries(credentialDisplayMap)) {
+                    if (info && info.realm === 'intl') accountSet.add(key);
                 }
+                const byAccount = quotaWindowsState && quotaWindowsState.intl && quotaWindowsState.intl.byAccount
+                    ? quotaWindowsState.intl.byAccount
+                    : {};
+                for (const key of Object.keys(byAccount)) accountSet.add(key);
+                for (const key of Object.keys(flashWindowsState || {})) accountSet.add(key);
+                const accounts = Array.from(accountSet);
+                const sg = intlModelSeries ? intlModelSeries[FLASH_SG_MODEL_NAME] : null;
+                const sgInput = sumModelTokens(sg, 'input');
+                const sgOutput = sumModelTokens(sg, 'output');
+                const sgCredit = sumModelTokens(sg, 'credit');
+
+                if (accounts.length === 0) {
+                    host.innerHTML =
+                        '<div class="flash-quota"><div class="flash-quota-meta"><span>暂无国际站账号用量数据</span></div></div>';
+                    return;
+                }
+
+                let html = '';
+                for (const accountKey of accounts) {
+                    const info = credentialDisplayMap[accountKey];
+                    const display = (info && info.name) || accountKey;
+                    const upstream = byAccount[accountKey] ? byAccount[accountKey][FLASH_MODEL_NAME] : null;
+                    if (upstream && Number.isFinite(Number(upstream.percent)) && upstream.resetAt) {
+                        const pctNum = Math.max(0, Math.min(100, Number(upstream.percent)));
+                        const pct = pctNum.toFixed(1);
+                        const color = pctNum >= 90 ? '#ef4444' : pctNum >= 70 ? '#f59e0b' : '#10b981';
+                        const reset = new Date(upstream.resetAt);
+                        const updated = upstream.updatedAt ? fmtTime(upstream.updatedAt) : '';
+                        const shared = Array.isArray(upstream.sharedModels) && upstream.sharedModels.length
+                            ? '（与 ' + upstream.sharedModels.join('、') + ' 共享额度）'
+                            : '';
+                        html +=
+                            '<div class="flash-quota" style="margin-bottom:8px;">' +
+                            '<div class="flash-quota-title"><strong>' + escapeHtml(display) + ' · ' + FLASH_MODEL_NAME + '</strong><span>已用 ' + pct + '% · 剩余 ' + (100 - pctNum).toFixed(1) + '%</span></div>' +
+                            '<div class="quota-track"><div class="quota-fill" style="width:' + pct + '%;background:' + color + ';"></div></div>' +
+                            '<div class="flash-quota-meta"><span>上游重置：' + fmtTime(reset) + shared + '</span><span>' + (updated ? '数据更新 ' + updated : '') + '</span></div>' +
+                            '</div>';
+                        continue;
+                    }
+                    const win = flashWindowsState ? flashWindowsState[accountKey] : null;
+                    const used = win ? Number(win.usedTokens || 0) : 0;
+                    const limit = (win && Number(win.limit)) || FLASH_TOKEN_LIMIT;
+                    const ratio = Math.max(0, Math.min(1, used / limit));
+                    const pct = (ratio * 100).toFixed(1);
+                    const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? '#f59e0b' : '#10b981';
+                    let title = '等待首次使用';
+                    let meta = '首次调用 ' + FLASH_MODEL_NAME + ' 后开始 24 小时计时';
+                    if (win && win.startAt && !win.expired) {
+                        title = formatStat(used) + ' / ' + formatStat(limit) + ' tokens（' + pct + '%）';
+                        meta = '窗口 ' + fmtTime(win.startAt) + ' 开始 · ' + fmtTime(win.resetAt) + ' 重置（首次使用后 24 小时）';
+                    }
+                    html +=
+                        '<div class="flash-quota" style="margin-bottom:8px;">' +
+                        '<div class="flash-quota-title"><strong>' + escapeHtml(display) + ' · ' + FLASH_MODEL_NAME + '</strong><span>' + title + '（本地估算）</span></div>' +
+                        '<div class="quota-track"><div class="quota-fill" style="width:' + pct + '%;background:' + color + ';"></div></div>' +
+                        '<div class="flash-quota-meta"><span>' + meta + '</span><span>窗口上限约 5000 万 tokens（本地估算）</span></div>' +
+                        '</div>';
+                }
+                // 国际站 flash-sg 月预估卡片：按国际站所有账号当前可用积分合计 ÷ 单位 token 积分成本，
+                // 推算本月还能支撑多少 tokens；已用 token 取本月该模型累计（输入 + 输出）。
+                // 单位成本优先用本月实测样本（credit / tokens），样本太小（< 100 万 tokens）时回退固定系数。
+                {
+                    const sgTokens = sgInput + sgOutput;
+                    // 有实测样本用实测，否则用回退系数；结果统一为 credits / token
+                    let creditsPerToken;
+                    let basisText;
+                    if (sgCredit > 0 && sgTokens >= 1000000) {
+                        creditsPerToken = sgCredit / sgTokens;
+                        basisText = '按本月实测 ' + (creditsPerToken * 1000000).toFixed(2) + ' 积分/百万 tokens 换算';
+                    } else {
+                        creditsPerToken = FLASH_SG_FALLBACK_CREDITS_PER_MTOKEN / 1000000;
+                        basisText = '按默认约 ' + FLASH_SG_FALLBACK_CREDITS_PER_MTOKEN.toFixed(2) + ' 积分/百万 tokens 估算';
+                    }
+                    const availableCredits = intlCreditSummary && Number.isFinite(intlCreditSummary.available)
+                        ? intlCreditSummary.available
+                        : null;
+                    // 本月预算 = 当前可用 + 本月已消耗的 sg 积分（国际站 flash 免费，积分消耗基本都来自 sg），
+                    // 这样「已用 + 剩余」正好拼成上限，进度条口径与其他卡片一致
+                    const totalCredits = availableCredits !== null ? availableCredits + sgCredit : null;
+                    const hasEstimate = totalCredits !== null && totalCredits > 0 && creditsPerToken > 0;
+                    const limitTokens = hasEstimate ? totalCredits / creditsPerToken : 0;
+                    const ratio = hasEstimate && limitTokens > 0
+                        ? Math.max(0, Math.min(1, sgTokens / limitTokens))
+                        : 0;
+                    const pct = (ratio * 100).toFixed(1);
+                    const remainPct = (100 - ratio * 100).toFixed(1);
+                    const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? '#f59e0b' : '#0ea5e9';
+                    const metaLeft = hasEstimate
+                        ? '国际站 ' + (intlCreditSummary.accountCount || 0) + ' 个账号可用 ' +
+                          availableCredits.toLocaleString('zh-CN', {maximumFractionDigits: 2}) + ' 积分 · ' + basisText
+                        : '暂无国际站积分余额，无法估算上限';
+                    html +=
+                        '<div class="flash-quota sg-quota" style="margin-bottom:8px;">' +
+                        '<div class="flash-quota-title"><strong>All · ' + FLASH_SG_MODEL_NAME + '</strong><span>已用 ' + pct + '% · 剩余 ' + remainPct + '%</span></div>' +
+                        '<div class="quota-track"><div class="quota-fill" style="width:' + pct + '%;background:' + color + ';"></div></div>' +
+                        '<div class="flash-quota-meta"><span>' + metaLeft + '</span><span>' +
+                        (hasEstimate
+                            ? '本月预估上限约 ' + formatStat(limitTokens) + ' tokens（本地估算）'
+                            : '等待首次使用（本地估算）') +
+                        '</span></div>' +
+                        (sgTokens > 0
+                            ? '<div class="flash-quota-meta"><span>' + FLASH_SG_MODEL_NAME + ' 本月：' + formatStat(sgTokens) +
+                              ' tokens（输入 ' + formatStat(sgInput) + ' + 输出 ' + formatStat(sgOutput) + '），消耗 ' +
+                              sgCredit.toFixed(2) + ' 积分</span></div>'
+                            : '') +
+                        '</div>';
+                }
+                html +=
+                    '<div class="flash-quota-meta"><span>口径：输入 + 输出（输入含缓存命中部分，不重复计）</span></div>';
+                host.innerHTML = html;
+            }
+
+            function renderRealmTokensChart({elId, title, monthKey, dates, realmSeries, realm, label, colors, modelSeries}) {
+                const el = document.getElementById(elId);
+                if (!el) return;
+                let instance = chartInstances[elId] || null;
+                if (!instance) {
+                    instance = echarts.init(el);
+                    chartInstances[elId] = instance;
+                }
+                const s = realmSeries[realm];
+                // 与国内站同一口径：命中缓存 / 未命中缓存 / 输出 三段堆叠
+                const series = [
+                    {name: '输入(命中缓存)', type: 'bar', stack: 'tokens', data: s.cache, itemStyle: {color: colors[0]}},
+                    {name: '输入(未命中缓存)', type: 'bar', stack: 'tokens', data: s.input.map((v, i) => Math.max(0, v - (s.cache[i] || 0))), itemStyle: {color: colors[1]}},
+                    {name: '输出', type: 'bar', stack: 'tokens', data: s.output, itemStyle: {color: colors[2]}}
+                ];
+                // 国际站：tooltip 追加各模型当天的输入/输出明细，方便看 flash 与 flash-sg 各用了多少
+                const modelNames = modelSeries ? Object.keys(modelSeries) : [];
+                instance.setOption({
+                    title: {text: title, left: 'left', textStyle: {fontSize: 13, color: '#374151'}},
+                    tooltip: {
+                        trigger: 'axis',
+                        extraCssText: 'min-width: 260px',
+                        formatter: function (params) {
+                            const idx = params[0].dataIndex;
+                            const day = String(idx + 1).padStart(2, '0');
+                            const totalAll = params.reduce((s2, p) => s2 + p.value, 0);
+                            let tip = `<div style="display:flex;justify-content:space-between"><b>${monthKey}-${day}</b><b>${formatStat(totalAll)} tokens</b></div>`;
+                            params.forEach((p) => {
+                                if (!p.value) return;
+                                tip += `<div style="display:flex;justify-content:space-between;align-items:center"><span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${p.color};margin-right:4px;vertical-align:middle"></span>${p.seriesName}</span><span>${formatStat(p.value)} tokens</span></div>`;
+                            });
+                            if (modelNames.length > 0) {
+                                tip += '<div style="margin-top:6px;padding-top:4px;border-top:1px dashed #e5e7eb;font-size:0.75rem;color:#6b7280;">按模型：</div>';
+                                modelNames.forEach((modelName) => {
+                                    const ms = modelSeries[modelName];
+                                    const mi = ms.input[idx] || 0;
+                                    const mo = ms.output[idx] || 0;
+                                    if (!mi && !mo) return;
+                                    tip += `<div style="display:flex;justify-content:space-between;font-size:0.75rem;color:#6b7280;"><span>${modelName}</span><span>输入 ${formatStat(mi)} / 输出 ${formatStat(mo)}</span></div>`;
+                                });
+                            }
+                            return tip;
+                        }
+                    },
+                    legend: {top: '26px', right: '0', textStyle: {fontSize: 10}, type: 'scroll'},
+                    grid: {left: '62px', right: '16px', top: '64px', bottom: '24px'},
+                    xAxis: {type: 'category', data: dates, name: '日', axisLabel: {fontSize: 10}},
+                    yAxis: {type: 'value', name: 'Tokens', axisLabel: {fontSize: 10}, splitNumber: 1},
+                    series
+                }, true);
             }
 
             async function reloadAndRefreshStats() {
                 try {
                     await fetch(`/codebuddyFE/stats/refresh`, {method: 'POST'});
-                    await Promise.all([refreshApiStats(), loadDailyChartData()]);
+                    await loadDailyChartData();
                     showToast('数据已刷新');
                 } catch (error) {
                     showToast('刷新失败: ' + error.message, 'error');
                 }
             }
 
-            async function refreshApiStats() {
-                try {
-                    const response = await fetch('/codebuddyFE/status');
-                    const data = await response.json();
-                    const cCallEl = document.getElementById('customApiCallCount');
-                    if (cCallEl) {
-                        cCallEl.textContent = formatStat(data.usage?.custom_api_call_count || 0);
-                        cCallEl.title = new Intl.NumberFormat('zh-CN').format(data.usage?.custom_api_call_count || 0);
-                    }
-                    const cInEl = document.getElementById('customInputTokensCount');
-                    if (cInEl) {
-                        cInEl.textContent = formatStat(data.usage?.custom_input_tokens || 0);
-                        cInEl.title = new Intl.NumberFormat('zh-CN').format(data.usage?.custom_input_tokens || 0);
-                    }
-                    const cOutEl = document.getElementById('customOutputTokensCount');
-                    if (cOutEl) {
-                        cOutEl.textContent = formatStat(data.usage?.custom_output_tokens || 0);
-                        cOutEl.title = new Intl.NumberFormat('zh-CN').format(data.usage?.custom_output_tokens || 0);
-                    }
-                    const cCacheHitEl = document.getElementById('customCacheHitTokensCount');
-                    if (cCacheHitEl) {
-                        cCacheHitEl.textContent = formatStat(data.usage?.custom_cache_hit_tokens || 0);
-                        cCacheHitEl.title = new Intl.NumberFormat('zh-CN').format(data.usage?.custom_cache_hit_tokens || 0);
-                    }
-                    const cCacheRateEl = document.getElementById('customCacheHitRate');
-                    if (cCacheRateEl) {
-                        const cacheRate =
-                            (data.usage?.custom_input_tokens || 0) > 0
-                                ? Math.min(100, Math.round(((data.usage?.custom_cache_hit_tokens || 0) / data.usage.custom_input_tokens) * 100))
-                                : 0;
-                        cCacheRateEl.textContent = cacheRate + '%';
-                        cCacheRateEl.title = cacheRate + '%';
-                    }
-                    const cCreditEl = document.getElementById('customCreditCount');
-                    if (cCreditEl) {
-                        cCreditEl.textContent = (data.usage?.custom_credit || 0).toFixed(2);
-                        cCreditEl.title = (data.usage?.custom_credit || 0).toFixed(2);
-                    }
-                } catch {}
+            function startStatsAutoRefresh() {
+                setInterval(async () => {
+                    if (currentMonth) await loadDailyChartData();
+                    // flash 24h 窗口随每次调用变化，定时刷新状态面板
+                    try {
+                        const resp = await fetch('/codebuddyFE/status');
+                        const data = await resp.json();
+                        flashWindowsState = data.flashWindows || {};
+                        quotaWindowsState = data.quotaWindows || null;
+                        if (lastIntlModelSeries) {
+                            renderIntlFlashQuota(lastIntlModelSeries, currentMonth || getCurrentMonth());
+                        }
+                    } catch {}
+                }, 30000);
             }
 
-            function startStatsAutoRefresh() {
-                refreshApiStats();
-                setInterval(() => {
-                    refreshApiStats();
-                    if (currentMonth) loadDailyChartData();
-                }, 30000);
+            // 分站统计块：国内站与国际站的积分是两套独立的账，token 和积分都要分开看
+            function renderRealmStatsBlock(realm, label, host) {
+                const r = realm;
+                const ids = {
+                    calls: `${r}ApiCallCount`,
+                    input: `${r}InputTokensCount`,
+                    output: `${r}OutputTokensCount`,
+                    cache: `${r}CacheHitTokensCount`,
+                    rate: `${r}CacheHitRate`,
+                    credit: `${r}CreditCount`
+                };
+                return `
+                    <div class="realm-stats-block" data-realm="${r}">
+                        <div class="realm-stats-title">${label} <span class="realm-host">${host}</span></div>
+                        <div class="stats-grid">
+                            <div class="stat-item">
+                                <div class="stat-value" id="${ids.calls}" title="0">0</div>
+                                <div class="stat-label">API 调用次数</div>
+                            </div>
+                            <div class="stat-item">
+                                <div class="stat-value" id="${ids.input}" title="0">0</div>
+                                <div class="stat-label">输入 Tokens</div>
+                            </div>
+                            <div class="stat-item">
+                                <div class="stat-value" id="${ids.output}" title="0">0</div>
+                                <div class="stat-label">输出 Tokens</div>
+                            </div>
+                            <div class="stat-item">
+                                <div class="stat-value" id="${ids.cache}" title="0">0</div>
+                                <div class="stat-label">缓存命中 Tokens</div>
+                            </div>
+                            <div class="stat-item">
+                                <div class="stat-value" id="${ids.rate}" title="0%">0%</div>
+                                <div class="stat-label">缓存命中率</div>
+                            </div>
+                            <div class="stat-item">
+                                <div class="stat-value" id="${ids.credit}" title="0">0</div>
+                                <div class="stat-label">CodeBuddy 积分</div>
+                            </div>
+                        </div>
+                    </div>`;
             }
 
             function renderTenantPage(data) {
@@ -1195,6 +1423,28 @@
                 </div>
 
                 <div class="card">
+                    <div class="usage-card-header">
+                        <h2>使用统计</h2>
+                        <div style="display:flex;align-items:center;gap:8px">
+                            <button class="btn-icon" onclick="reloadAndRefreshStats()" title="刷新">🔄</button>
+                            <select id="monthSelect" class="month-select" onchange="onMonthChange()"></select>
+                        </div>
+                    </div>
+                    <div class="realm-columns">
+                        <div class="realm-column">
+                            ${renderRealmStatsBlock('intl', '国际站', 'www.codebuddy.ai')}
+                            <div id="intlFlashQuota"></div>
+                            <div id="intlTokensChart" class="chart-container"></div>
+                        </div>
+                        <div class="realm-column">
+                            ${renderRealmStatsBlock('cn', '国内站', 'copilot.tencent.com')}
+                            <div id="cnTokensChart" class="chart-container"></div>
+                        </div>
+                    </div>
+                    <div id="realmStatsUnknown" style="display:none;margin-top:12px;font-size:0.8rem;color:#9ca3af;"></div>
+                </div>
+
+                <div class="card">
                     <h2>使用指南</h2>
                     <div class="guide-steps">
                         <div class="guide-step">
@@ -1257,78 +1507,6 @@
                                 </div>
                             </div>
                         </div>
-                    </div>
-                </div>
-
-                <div class="card">
-                    <div class="usage-card-header">
-                        <h2>使用统计</h2>
-                        <div style="display:flex;align-items:center;gap:8px">
-                            <button class="btn-icon" onclick="reloadAndRefreshStats()" title="刷新">🔄</button>
-                            <select id="monthSelect" class="month-select" onchange="onMonthChange()"></select>
-                        </div>
-                    </div>
-                    <div class="stats-grid">
-                        <div class="stat-item">
-                            <div class="stat-value" id="apiCallCount" title="0">0</div>
-                            <div class="stat-label">API 调用次数</div>
-                        </div>
-                        <div class="stat-item">
-                            <div class="stat-value" id="inputTokensCount" title="0">0</div>
-                            <div class="stat-label">输入 Tokens</div>
-                        </div>
-                        <div class="stat-item">
-                            <div class="stat-value" id="outputTokensCount" title="0">0</div>
-                            <div class="stat-label">输出 Tokens</div>
-                        </div>
-                        <div class="stat-item">
-                            <div class="stat-value" id="cacheHitTokensCount" title="0">0</div>
-                            <div class="stat-label">缓存命中 Tokens</div>
-                        </div>
-                        <div class="stat-item">
-                            <div class="stat-value" id="cacheHitRate" title="0">0%</div>
-                            <div class="stat-label">缓存命中率</div>
-                        </div>
-                        <div class="stat-item">
-                            <div class="stat-value" id="creditCount" title="0">0</div>
-                            <div class="stat-label">CodeBuddy 积分</div>
-                        </div>
-                    </div>
-                    <div id="tokensChart" class="chart-container"></div>
-                    <div id="creditChart" class="chart-container"></div>
-                </div>
-
-                <div class="card">
-                    <h2>自定义统计</h2>
-                    <div class="stats-grid">
-                        <div class="stat-item">
-                            <div class="stat-value" id="customApiCallCount" title="${new Intl.NumberFormat('zh-CN').format(data.customApiCallCount || 0)}">${formatStat(data.customApiCallCount || 0)}</div>
-                            <div class="stat-label">API 调用次数</div>
-                        </div>
-                        <div class="stat-item">
-                            <div class="stat-value" id="customInputTokensCount" title="${new Intl.NumberFormat('zh-CN').format(data.customInputTokens || 0)}">${formatStat(data.customInputTokens || 0)}</div>
-                            <div class="stat-label">输入 Tokens</div>
-                        </div>
-                        <div class="stat-item">
-                            <div class="stat-value" id="customOutputTokensCount" title="${new Intl.NumberFormat('zh-CN').format(data.customOutputTokens || 0)}">${formatStat(data.customOutputTokens || 0)}</div>
-                            <div class="stat-label">输出 Tokens</div>
-                        </div>
-                        <div class="stat-item">
-                            <div class="stat-value" id="customCacheHitTokensCount" title="${new Intl.NumberFormat('zh-CN').format(data.customCacheHitTokens || 0)}">${formatStat(data.customCacheHitTokens || 0)}</div>
-                            <div class="stat-label">缓存命中 Tokens</div>
-                        </div>
-                        <div class="stat-item">
-                            <div class="stat-value" id="customCacheHitRate" title="0%">0%</div>
-                            <div class="stat-label">缓存命中率</div>
-                        </div>
-                        <div class="stat-item">
-                            <div class="stat-value" id="customCreditCount" title="${(data.customCredit || 0).toFixed(2)}">${(data.customCredit || 0).toFixed(2)}</div>
-                            <div class="stat-label">CodeBuddy 积分</div>
-                        </div>
-                    </div>
-                    <div style="display: flex; justify-content: flex-end; gap: 12px; margin-top: 12px;">
-                        <button class="btn btn-primary btn-small" onclick="reloadAndRefreshStats()">刷新</button>
-                        <button class="btn btn-primary btn-small" onclick="resetCustomStats()">重置</button>
                     </div>
                 </div>
             `;
@@ -1433,6 +1611,18 @@
                         list.innerHTML = '<div class="empty-state"><p>暂无凭证，请先添加</p></div>';
                         return;
                     }
+                    // 建账号展示映射（文件名 -> {name, realm}），统计面板按账号展示额度
+                    credentialDisplayMap = {};
+                    for (const cred of data.credentials) {
+                        if (!cred || !cred.filename) continue;
+                        const host = cred.baseUrl ? new URL(cred.baseUrl).host : '';
+                        const realm = /codebuddy\.ai|workbuddy\.ai/i.test(host) ? 'intl' : 'cn';
+                        credentialDisplayMap[cred.filename] = {
+                            name: cred.email || cred.userId || cred.filename,
+                            realm
+                        };
+                    }
+                    if (lastIntlModelSeries) renderIntlFlashQuota(lastIntlModelSeries, currentMonth || getCurrentMonth());
                     list.innerHTML =
                         '<ul class="credential-list">' +
                         data.credentials
@@ -1450,14 +1640,20 @@
                                 } else {
                                     if (cred.isDisabled) statusParts.push('已禁用');
                                     else if (cred.isExpired) statusParts.push('已过期');
-                                    else if (cred.isRateLimited)
+                                    else if (cred.isRateLimited) {
+                                        const rlUntil = cred.rateLimitUntil
+                                            ? new Date(cred.rateLimitUntil).toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false})
+                                            : '';
                                         statusParts.push(
                                             '冷却中[' +
                                                 (reasonLabel[cred.rateLimitReason] || '限流') +
                                                 ']（' +
                                                 cred.rateLimitRemainingStr +
-                                                ' 后恢复）'
+                                                ' 后恢复' +
+                                                (rlUntil ? ' · 约 ' + rlUntil + ' 解除' : '') +
+                                                '）'
                                         );
+                                    }
                                     else statusParts.push('有效');
                                     statusParts.push('剩余: ' + cred.timeRemainingStr);
                                     // 窗口内连续失败计数（未达阈值；达阈值则已转入账号级冷却）
@@ -1541,14 +1737,16 @@
                                 const modelLockTag =
                                     Array.isArray(cred.modelCooldowns) && cred.modelCooldowns.length
                                         ? cred.modelCooldowns
-                                              .map(
-                                                  (c) =>
-                                                      '<span class="badge-modellock" title="该模型上游用量超限，账号整体仍可用">' +
-                                                      c.model +
+                                              .map((c) => {
+                                                  const resetText = c.resetAt
+                                                      ? '，' + new Date(c.resetAt).toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false}) + ' 重置'
+                                                      : '';
+                                                  return '<span class="badge-modellock" title="该模型上游用量超限，账号整体仍可用' + escapeHtml(resetText) + '">' +
+                                                      escapeHtml(c.model) +
                                                       ' 锁 ' +
                                                       c.remainingStr +
-                                                      '</span>'
-                                              )
+                                                      '</span>';
+                                              })
                                               .join('')
                                         : '';
                                 return `
@@ -1707,7 +1905,12 @@
 
             async function refreshBilling() {
                 const list = document.getElementById('billingList');
-                list.innerHTML = '<div class="empty-state"><p>查询中... <span class="loading"></span></p></div>';
+                const gen = ++billingGeneration;
+                // 首次加载没有旧值可显示，才画「查询中」；之后刷新保留旧数据，
+                // 失败也不清空（三态：加载中/成功/失败但保留旧值）
+                if (!billingHasData) {
+                    list.innerHTML = '<div class="empty-state"><p>查询中... <span class="loading"></span></p></div>';
+                }
                 try {
                     // 成长数据和积分一起拉：猫猫旅行要显示在同一个账号条目里，
                     // 分两次串行会先画一遍再跳一下。并发拉，谁失败都不影响另一个。
@@ -1715,15 +1918,24 @@
                         fetch('/codebuddyFE/billing/status'),
                         refreshGrowth()
                     ]);
+                    // 防乱序：慢的旧请求回来时，如果已有更新的请求，丢弃它
+                    if (gen !== billingGeneration) return;
                     const data = await billingResp.json();
                     if (!billingResp.ok) throw new Error(data.error || '查询失败');
+                    billingHasData = true;
                     renderBilling(data.accounts || []);
                     // 同步启动自动签到开关
                     const toggle = document.getElementById('startupCheckinToggle');
                     if (toggle) toggle.checked = data.startupCheckin === true;
                     refreshScheduleStatus();
                 } catch (error) {
-                    list.innerHTML = '<div class="empty-state"><p>查询失败: ' + error.message + '</p></div>';
+                    if (gen !== billingGeneration) return;
+                    if (billingHasData) {
+                        // 保留上次成功的数据，只提示本次失败
+                        showToast('积分刷新失败，显示的是上次数据: ' + error.message, 'error');
+                    } else {
+                        list.innerHTML = '<div class="empty-state"><p>查询失败: ' + error.message + '</p></div>';
+                    }
                 }
             }
 
@@ -1920,6 +2132,13 @@
                 const list = document.getElementById('billingList');
                 if (!accounts || accounts.length === 0) {
                     list.innerHTML = '<div class="empty-state"><p>暂无国内站凭证</p></div>';
+                    // 没有账号就没有可用积分，清掉旧汇总，避免 sg 预估沿用过期余额
+                    if (intlCreditSummary) {
+                        intlCreditSummary = null;
+                        if (lastIntlModelSeries) {
+                            renderIntlFlashQuota(lastIntlModelSeries, currentMonth || getCurrentMonth());
+                        }
+                    }
                     return;
                 }
 
@@ -1936,6 +2155,21 @@
                 const known = accounts.filter((a) => a.remaining != null && a.capacity != null);
                 const missing = accounts.length - known.length;
                 const fmt = (n) => Number(n).toLocaleString('zh-CN', {maximumFractionDigits: 2});
+
+                // 国际站所有账号的当前可用积分合计，供使用统计里 flash-sg 的月预估换算 tokens。
+                // 国际站的积分与国内站是两套独立的账，不能跨站相加。
+                const intlAvailable = accounts
+                    .filter((a) => (a.realm || 'cn') === 'intl')
+                    .reduce((s, a) => s + Number(a.available || 0), 0);
+                const prevIntlAvailable = intlCreditSummary ? intlCreditSummary.available : null;
+                intlCreditSummary = {
+                    available: intlAvailable,
+                    accountCount: accounts.filter((a) => (a.realm || 'cn') === 'intl').length
+                };
+                // 积分余额变化会影响 flash-sg 的月预估上限，有数据后重绘统计区
+                if (prevIntlAvailable !== intlAvailable && lastIntlModelSeries) {
+                    renderIntlFlashQuota(lastIntlModelSeries, currentMonth || getCurrentMonth());
+                }
 
                 /** 某一站点的总览块；该站点没有账号时返回空串 */
                 const realmOverview = (realm) => {
@@ -1957,6 +2191,8 @@
                         }
                     }
 
+                    // 本月账本按包刷新日（CycleStartTime）归属，订阅包每月 1 日刷新，
+                    // 裂变/签到包按各自领取时刻起算，所以这里不再做跨月环比。
                     return (
                         '<div class="quota-overview">' +
                         '<div class="realm-head">' +
@@ -1991,50 +2227,94 @@
                     );
                 };
 
-                const overview =
-                    known.length === 0
-                        ? ''
-                        : REALMS.map(realmOverview).join('') +
-                          (missing > 0
-                              ? '<div style="font-size:0.75rem;color:#6b7280;margin-bottom:10px;">另有 ' +
-                                missing + ' 个账号查询失败，未计入</div>'
-                              : '');
+                // 21A 临期提醒：把所有账号 72 小时内会作废的积分包汇总成一条横幅。
+                // 只列 soonestExpiry 会让用户以为只有第一批在倒计时，后面几批临期余额同样会被清零。
+                const expiringAll = [];
+                for (const a of known) {
+                    const list = Array.isArray(a.expiringPackages) ? a.expiringPackages : [];
+                    for (const p of list) {
+                        expiringAll.push({...p, account: a.email || a.userId || '未知账号'});
+                    }
+                }
+                expiringAll.sort((x, y) => x.at - y.at);
+                const expiringHtml = expiringAll.length
+                    ? '<div class="expiring-alert"><strong>临期提醒：</strong>有 ' + expiringAll.length +
+                      ' 个积分包将在 72 小时内作废，共 ' +
+                      fmt(expiringAll.reduce((s, p) => s + Number(p.remain || 0), 0)) + ' 积分，请尽快使用<ul style="margin:6px 0 0 18px;padding:0;">' +
+                      expiringAll.map((p) => {
+                          const hrs = Number(p.hoursLeft || 0);
+                          const when = hrs < 1
+                              ? '不到 1 小时'
+                              : hrs < 48
+                                  ? Math.ceil(hrs) + ' 小时'
+                                  : Math.floor(hrs / 24) + ' 天';
+                          return '<li>' + escapeHtml(p.account) + ' · ' + escapeHtml(p.name || '积分包') +
+                              '：剩 ' + fmt(p.remain) + ' 积分，约 ' + when +
+                              (p.cycleBased ? '（本月额度清零）' : '后作废') + '</li>';
+                      }).join('') +
+                      '</ul></div>'
+                    : '';
 
-                list.innerHTML =
-                    overview +
-                    '<ul class="credential-list">' +
-                    // 按站点排序，同站账号挨在一起，跟上面的分组总览对得上
-                    accounts
-                        .slice()
-                        .sort((a, b) => String(a.realm || 'cn').localeCompare(String(b.realm || 'cn')))
-                        .map((a) => {
-                            const available = a.available === null || a.available === undefined
-                                ? null
-                                : Number(a.available).toLocaleString('zh-CN', {maximumFractionDigits: 2});
-                            const remaining = available === null
-                                ? '<span style="color:#9ca3af;">待查询</span>'
-                                : '<strong>' + available + '</strong>';
-                            const staleTag = a.stale ? ' <span style="color:#f59e0b;font-size:0.7rem;">(待刷新)</span>' : '';
-                            // 签到只有国内个人站有；国际站显示站点标签代替签到按钮
-                            const checkinTag = !a.supportsCheckin
-                                ? '<span class="badge-realm">国际站</span>'
-                                : a.checkedToday
-                                  ? '<span style="background:#10b981;color:white;font-size:0.7rem;padding:2px 8px;border-radius:10px;">已签到</span>'
-                                  : '<button class="btn btn-secondary btn-small" onclick="singleCheckin(\'' + (a.userId || '').replace(/'/g, "\\'") + '\')">签到</button>';
-                            const errorLine = a.error ? '<p style="color:#ef4444;font-size:0.8rem;">' + a.error + '</p>' : '';
-                            // 第一个数是「现在能用多少」，后两个数解释本月这笔账怎么来的
-                            const numbers =
-                                a.capacity == null
-                                    ? '可用 ' + remaining + ' 积分'
-                                    : '可用 ' + remaining +
-                                      ' 积分  ·  本月已花 ' + Number(a.used || 0).toLocaleString('zh-CN', {maximumFractionDigits: 2}) +
-                                      ' 积分  ·  本月领取 ' + Number(a.capacity).toLocaleString('zh-CN', {maximumFractionDigits: 2}) +
-                                      ' 积分';
-                            // 成长中心数据按 userId 对上：只有国内个人站才有，
-                            // 国际站/企业站查不到就自然不显示这一行
-                            const growth = growthCache.find((g) => g && g.supported !== false && g.userId === a.userId);
-                            const growthHtml = growth && !growth.error ? travelLine(growth) : '';
-                            return `
+                // 21A 权益临期提醒：3 天内到期且未领取的权益（新人礼包等）
+                const urgentBenefits = [];
+                for (const a of known) {
+                    const list = Array.isArray(a.benefits) ? a.benefits : [];
+                    for (const b of list) {
+                        if (b && b.state === 'claimable' && b.urgent) {
+                            urgentBenefits.push({...b, account: a.email || a.userId || '未知账号'});
+                        }
+                    }
+                }
+                urgentBenefits.sort((x, y) => (x.daysLeft ?? 0) - (y.daysLeft ?? 0));
+                const benefitHtml = urgentBenefits.length
+                    ? '<div class="expiring-alert"><strong>权益提醒：</strong>有 ' + urgentBenefits.length +
+                      ' 项权益将在 3 天内到期且尚未领取，请尽快前往领取<ul style="margin:6px 0 0 18px;padding:0;">' +
+                      urgentBenefits.map((b) => {
+                          const d = b.daysLeft == null ? '即将' : (b.daysLeft <= 0 ? '不到 1 天' : b.daysLeft + ' 天');
+                          return '<li>' + escapeHtml(b.account) + ' · ' + escapeHtml(b.title || b.kind) +
+                              '：可领 ' + fmt(b.creditNum) + ' 积分，约 ' + d + '后到期</li>';
+                      }).join('') +
+                      '</ul></div>'
+                    : '';
+
+                // 账号按站点紧跟各自的总览块：国内站的号（含猫猫旅行「执行一次」）
+                // 必须排在「国内站」下方，不能因为国际站总览在后就被挤到国际站下面。
+                const realmOf = (a) => (a.realm === 'intl' ? 'intl' : 'cn');
+                const groups = new Map(REALMS.map((r) => [r.key, []]));
+                for (const a of accounts.slice().sort((x, y) => String(realmOf(x)).localeCompare(String(realmOf(y))))) {
+                    const key = realmOf(a);
+                    if (!groups.has(key)) groups.set(key, []);
+                    groups.get(key).push(a);
+                }
+
+                const renderAccount = (a) => {
+                    const available = a.available === null || a.available === undefined
+                        ? null
+                        : Number(a.available).toLocaleString('zh-CN', {maximumFractionDigits: 2});
+                    const remaining = available === null
+                        ? '<span style="color:#9ca3af;">待查询</span>'
+                        : '<strong>' + available + '</strong>';
+                    const staleTag = a.stale ? ' <span style="color:#f59e0b;font-size:0.7rem;">(待刷新)</span>' : '';
+                    // 签到只有国内个人站有；国际站显示站点标签代替签到按钮
+                    const checkinTag = !a.supportsCheckin
+                        ? '<span class="badge-realm">国际站</span>'
+                        : a.checkedToday
+                          ? '<span style="background:#10b981;color:white;font-size:0.7rem;padding:2px 8px;border-radius:10px;">已签到</span>'
+                          : '<button class="btn btn-secondary btn-small" onclick="singleCheckin(\'' + (a.userId || '').replace(/'/g, "\\'") + '\')">签到</button>';
+                    const errorLine = a.error ? '<p style="color:#ef4444;font-size:0.8rem;">' + a.error + '</p>' : '';
+                    // 第一个数是「现在能用多少」，后两个数解释本月这笔账怎么来的
+                    const numbers =
+                        a.capacity == null
+                            ? '可用 ' + remaining + ' 积分'
+                            : '可用 ' + remaining +
+                              ' 积分  ·  本月已花 ' + Number(a.used || 0).toLocaleString('zh-CN', {maximumFractionDigits: 2}) +
+                              ' 积分  ·  本月领取 ' + Number(a.capacity).toLocaleString('zh-CN', {maximumFractionDigits: 2}) +
+                              ' 积分';
+                    // 成长中心数据按 userId 对上：只有国内个人站才有，
+                    // 国际站/企业站查不到就自然不显示这一行
+                    const growth = growthCache.find((g) => g && g.supported !== false && g.userId === a.userId);
+                    const growthHtml = growth && !growth.error ? travelLine(growth) : '';
+                    return `
                         <li class="credential-item">
                             <div class="credential-info">
                                 <h4>${a.email || a.userId} ${checkinTag}${expiryBadgeHtml(a.soonestExpiry)}</h4>
@@ -2045,9 +2325,26 @@
                             </div>
                         </li>
                     `;
-                        })
-                        .join('') +
-                    '</ul>';
+                };
+
+                let listHtml = expiringHtml + benefitHtml;
+                for (const realm of REALMS) {
+                    const group = groups.get(realm.key) || [];
+                    listHtml += realmOverview(realm);
+                    if (group.length > 0) {
+                        listHtml += '<ul class="credential-list">' + group.map(renderAccount).join('') + '</ul>';
+                    }
+                }
+                // 既不是 cn 也不是 intl 的账号兜底放最后，避免丢条目
+                for (const [key, group] of groups.entries()) {
+                    if (key === 'cn' || key === 'intl' || group.length === 0) continue;
+                    listHtml += '<ul class="credential-list">' + group.map(renderAccount).join('') + '</ul>';
+                }
+                if (missing > 0) {
+                    listHtml += '<div style="font-size:0.75rem;color:#6b7280;margin-bottom:10px;">另有 ' +
+                        missing + ' 个账号查询失败，未计入</div>';
+                }
+                list.innerHTML = listHtml;
             }
 
             async function singleCheckin(userId) {
@@ -2070,26 +2367,74 @@
             }
 
             async function batchCheckin(btn) {
-                if (btn) btn.disabled = true;
+                // 正在跑时再点一次 = 取消：断开流，后端会在下一个账号前停手
+                if (billingBatchController) {
+                    billingBatchController.abort();
+                    return;
+                }
+                const controller = new AbortController();
+                billingBatchController = controller;
+                if (btn) btn.textContent = '取消签到';
+                let doneCount = 0;
+                let failCount = 0;
                 try {
-                    const response = await fetch('/codebuddyFE/billing/status');
-                    const data = await response.json();
-                    if (!response.ok) throw new Error(data.error || '查询失败');
-                    // 国际站没有签到活动，别把它算进"待签到"
-                    const unchecked = (data.accounts || []).filter(
-                        (a) => a.supportsCheckin && !a.checkedToday && !a.error
-                    );
-                    if (unchecked.length === 0) {
-                        showToast('所有账号今日均已签到');
-                        return;
+                    const response = await fetch('/codebuddyFE/billing/checkin-batch', {
+                        method: 'POST',
+                        signal: controller.signal
+                    });
+                    if (!response.ok || !response.body) {
+                        const data = await response.json().catch(() => ({}));
+                        throw new Error(data.error || '批量签到失败');
                     }
-                    for (const a of unchecked) {
-                        await singleCheckin(a.userId);
+                    // NDJSON 逐行读取：每完成一个账号就更新对应行，不等整批结束
+                    const reader = response.body.getReader();
+                    const decoder = new TextDecoder();
+                    let buffer = '';
+                    for (;;) {
+                        const {done, value} = await reader.read();
+                        if (done) break;
+                        buffer += decoder.decode(value, {stream: true});
+                        let nl;
+                        while ((nl = buffer.indexOf('\n')) >= 0) {
+                            const line = buffer.slice(0, nl).trim();
+                            buffer = buffer.slice(nl + 1);
+                            if (!line) continue;
+                            let evt;
+                            try {
+                                evt = JSON.parse(line);
+                            } catch {
+                                continue;
+                            }
+                            if (evt.type === 'item') {
+                                if (evt.checked) doneCount++;
+                                else failCount++;
+                                showToast(
+                                    (evt.checked ? '已签到 ' : '签到失败 ') + evt.userId +
+                                    '（' + (evt.index + 1) + '/' + evt.total + '）: ' + evt.message,
+                                    evt.checked ? 'success' : 'error'
+                                );
+                                // 每完成一个就刷新该账号最新状态，保留其余行的已有数据
+                                refreshBilling();
+                            } else if (evt.type === 'done') {
+                                showToast('批量签到完成：成功 ' + doneCount + '，失败 ' + failCount);
+                            } else if (evt.type === 'error') {
+                                showToast('批量签到失败: ' + evt.error, 'error');
+                            }
+                        }
                     }
                 } catch (error) {
-                    showToast('批量签到失败: ' + error.message, 'error');
+                    if (error.name === 'AbortError') {
+                        showToast('已取消批量签到（当前账号完成后停止）');
+                    } else {
+                        showToast('批量签到失败: ' + error.message, 'error');
+                    }
                 } finally {
-                    if (btn) btn.disabled = false;
+                    billingBatchController = null;
+                    if (btn) {
+                        btn.textContent = '批量签到';
+                        btn.disabled = false;
+                    }
+                    refreshBilling();
                 }
             }
 
@@ -2322,7 +2667,7 @@
                                     escapeHtml(m.blockedReason || '') + '">不可用</span>';
                             } else if (m.quotaNote) {
                                 availability = '<span style="color:#b45309;font-size:0.75rem;" title="' +
-                                    escapeHtml(m.quotaNote) + '">今日额度用完</span>';
+                                    escapeHtml(m.quotaNote) + '">' + escapeHtml(m.quotaNote.replace('今日额度已用完，', '')) + '</span>';
                             } else {
                                 availability = '<span style="color:#059669;font-size:0.78rem;">可用</span>';
                             }
@@ -3202,9 +3547,7 @@
             }
 
             window.addEventListener('resize', function () {
-                if (apiCallsChartInstance) apiCallsChartInstance.resize();
-                if (tokensChartInstance) tokensChartInstance.resize();
-                if (creditChartInstance) creditChartInstance.resize();
+                Object.values(chartInstances).forEach((inst) => inst && inst.resize());
             });
 
             loadMyTenant();

@@ -77,6 +77,7 @@ class ClaudeStreamState {
 
         this.messageStarted = false;
         this.messageEnded = false;
+        this.errorEmitted = false;
 
         this.finalStopReason = 'end_turn'; // 默认结束原因
 
@@ -282,6 +283,24 @@ class ClaudeStreamState {
     }
 
     /* ---------- Error ---------- */
+
+    /**
+     * 发送 Anthropic 协议的错误事件（SSE `event: error`）。
+     *
+     * 上游流中断时不能把 `message_delta.stop_reason` 写成 `error`：
+     * Anthropic 协议没有这个 stop_reason，客户端（DSH）会报
+     * `Unhandled stop reason: error` 而不是可读的上游错误。协议规定的错误
+     * 通道是独立的 error 事件，客户端据此终止本轮并展示原因。
+     */
+    emitError(message, errorType = 'api_error') {
+        if (this.errorEmitted || this.messageEnded) return;
+        this.errorEmitted = true;
+
+        this.writer.write('error', {
+            type: 'error',
+            error: {type: errorType, message}
+        });
+    }
 
     emitErrorText(message) {
         if (this.messageEnded) return;

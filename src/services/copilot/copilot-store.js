@@ -5,11 +5,12 @@
  * @module services/copilot/copilot-store
  */
 
-import {readFileSync, writeFileSync, existsSync, mkdirSync} from 'fs';
+import {readFileSync, existsSync, mkdirSync} from 'fs';
 import {join} from 'path';
 import logger from '../../utils/logger.js';
 import {copilotState} from './state.js';
 import {broadcast} from '../../utils/cluster-broadcaster.js';
+import {writeJsonAtomic} from '../../utils/atomic-store.js';
 
 const COPILOT_DIR = '.copilot';
 const USAGE_FILE = 'usage.json';
@@ -72,7 +73,7 @@ class CopilotStore {
     }
 
     _saveUsage() {
-        writeFileSync(this.usageFile, JSON.stringify({
+        writeJsonAtomic(this.usageFile, {
             api_call_count: this.apiCallCount,
             input_tokens: this.inputTokens,
             output_tokens: this.outputTokens,
@@ -81,7 +82,7 @@ class CopilotStore {
             custom_input_tokens: this.customInputTokens,
             custom_output_tokens: this.customOutputTokens,
             custom_cache_hit_tokens: this.customCacheHitTokens
-        }, null, 2), 'utf8');
+        }, {spaces: 2, backup: true});
         this.dirtyCount = 0;
     }
 
@@ -192,7 +193,7 @@ class CopilotStore {
                 if (key < cutoffKey) delete dailyData[key];
             }
 
-            writeFileSync(this.dailyUsageFile, JSON.stringify(dailyData, null, 2), 'utf8');
+            writeJsonAtomic(this.dailyUsageFile, dailyData, {spaces: 2, backup: true});
 
             // 清空内存缓冲
             this._dailyBuffer = {};
@@ -248,11 +249,11 @@ class CopilotStore {
     }
 
     _saveProxy() {
-        writeFileSync(this.proxyFile, JSON.stringify({
+        writeJsonAtomic(this.proxyFile, {
             proxy: this.proxy,
             skip_tls_verify: this.skipTlsVerify,
             updated_at: new Date().toISOString()
-        }, null, 2), 'utf8');
+        }, {spaces: 2, backup: true});
     }
 
     getProxyConfig() {

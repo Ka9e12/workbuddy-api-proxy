@@ -9,7 +9,8 @@ import {
     getModels,
     CodeBuddyApiError,
     upstreamErrorStatus,
-    buildGatewayHint
+    buildGatewayHint,
+    realmKeyOf
 } from '../services/codebuddy/api.js';
 import {anthropicToOpenAI, openAIToAnthropic, ClaudeStreamState, SSEWriter} from '../services/codebuddy/translator.js';
 import {
@@ -33,10 +34,11 @@ import {
     noteStreamOutcome
 } from '../services/codebuddy/auth.js';
 import {classifyStreamOutcome} from '../services/codebuddy/stream-outcome.js';
-import {shouldFailover, resolveMaxAttempts, DEFAULT_MAX_ATTEMPTS} from '../services/codebuddy/failover.js';
+import {shouldFailover, resolveMaxAttempts, resolveFailoverDelay, DEFAULT_MAX_ATTEMPTS, DEFAULT_FAILOVER_DELAY_MS} from '../services/codebuddy/failover.js';
 import {pickScopedModelTargets, mergeModelResults, mapCodebuddyModelName} from '../services/codebuddy/model-scope.js';
 import {modelPermissionStore} from '../services/codebuddy/model-permissions.js';
 import {credentialStore} from '../services/codebuddy/credential-store.js';
+import {parseUsageQuota} from '../services/codebuddy/quota-window.js';
 import {BLOCKED_DOMAINS, getCodebuddyBaseUrl} from '../services/codebuddy/config.js';
 import {handleWSConnection} from '../services/ws/ws-server.js';
 import {intEnv} from '../utils/env.js';
@@ -53,6 +55,42 @@ function extractCacheHitTokens(usage) {
     if (usage.prompt_cache_hit_tokens) return usage.prompt_cache_hit_tokens;
     if (usage.prompt_tokens_details?.cached_tokens) return usage.prompt_tokens_details.cached_tokens;
     return 0;
+}
+
+/**
+ * 记录上游 usage.quota 回报的窗口（权威额度数据，替代本地 5000 万 token / 24h 硬估算）。
+ * 上游没有下发 quota（付费档/普通模型）时静默跳过。
+ */
+function recordQuotaWindow(realm, model, rawQuota, account = '') {
+    if (!rawQuota) return;
+    const quota = parseUsageQuota({quota: rawQuota});
+    if (!quota) return;
+    credentialStore.noteQuotaWindow({
+        realm,
+        model: quota.model || model || 'unknown',
+        percent: quota.percent,
+        resetAt: quota.resetAt,
+        sharedModels: quota.sharedModels,
+        account
+    });
+}
+
+/**
+ * 取账号分账键（凭证文件名）：多账号下用量与额度窗口要按号分开记，
+ * 否则同站点两个号会互相覆盖/混在一起。取不到时返回空串（由 store 归入 unknown/default）。
+ * @param {number} credIndex
+ * @returns {string}
+ */
+function accountKeyOfCredIndex(credIndex) {
+    if (!Number.isInteger(credIndex) || credIndex < 0) return '';
+    try {
+        const tm = credentialStore.getTokenManager();
+        const entry = tm?.credentials?.[credIndex];
+        const fp = entry?.filePath || '';
+        return String(fp).split(/[\\/]/).pop() || '';
+    } catch {
+        return '';
+    }
 }
 
 // 模型名映射已移到 services/codebuddy/model-scope.js，面板与网关共用同一份规则。
@@ -323,6 +361,37 @@ function countUsableCredentials(req, model) {
 }
 
 /**
+ * 作用域内、排除已试账号后，是否还存在其它站点的可用账号
+ *
+ * 11128（WAF 拦截）在同站点换号没有意义，只有跨站点换才可能绕开；
+ * 池子里没有别的站点时就不该为了同一个拦截白等一轮 2 秒间隔。
+ * @param {Object} req
+ * @param {string} [model]
+ * @param {number[]} [excludeIndexes]
+ * @param {string} [failedSite]
+ * @returns {boolean}
+ */
+function hasOtherSiteCredential(req, model, excludeIndexes = [], failedSite = '') {
+    const tm = credentialStore.getTokenManager();
+    const allowed = scopeOf(req);
+    const allowedSet = allowed === null || allowed === undefined ? null : new Set(allowed.map(String));
+    const excluded = new Set(excludeIndexes);
+    for (let i = 0; i < tm.credentials.length; i++) {
+        if (excluded.has(i)) continue;
+        const entry = tm.credentials[i];
+        const filename = String(entry.filePath || '').split(/[\\/]/).pop();
+        if (allowedSet !== null && !allowedSet.has(filename)) continue;
+        if (tm.disabledIndexes.includes(i)) continue;
+        if (tm.isRateLimited(i)) continue;
+        if (model && tm.isModelCooled(i, model)) continue;
+        if (tm.isTokenExpired(entry.data)) continue;
+        if (tm._siteOf(i) === failedSite) continue;
+        return true;
+    }
+    return false;
+}
+
+/**
  * 在同一请求内获取上游响应，失败时换号重试
  *
  * 为什么放在这里做：换号只发生在客户端下一次请求上，而客户端每次重试都要重新
@@ -352,6 +421,10 @@ async function requestWithFailover({req, sessionKey, model, send, onFailure}) {
     let lastCredential = null;
     let lastCredIndex = -1;
     let lastMeta = {};
+
+    const retryDelayMs = resolveFailoverDelay(
+        intEnv('CODEBUDDY_FAILOVER_DELAY_MS', {default: DEFAULT_FAILOVER_DELAY_MS, min: 0, max: 60000})
+    );
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const authResult = getCredentialOrFail({
@@ -389,7 +462,9 @@ async function requestWithFailover({req, sessionKey, model, send, onFailure}) {
             if (credIndex >= 0) triedIndexes.push(credIndex);
 
             const moreAttemptsLeft = attempt + 1 < maxAttempts;
-            if (!moreAttemptsLeft || !shouldFailover(error)) {
+            const failedSite = credIndex >= 0 ? credentialStore.getTokenManager()._siteOf(credIndex) : '';
+            const otherSiteAvailable = hasOtherSiteCredential(req, model, triedIndexes, failedSite);
+            if (!moreAttemptsLeft || !shouldFailover(error, {otherSiteAvailable})) {
                 throw error;
             }
 
@@ -397,6 +472,9 @@ async function requestWithFailover({req, sessionKey, model, send, onFailure}) {
                 `[CodeBuddy] 请求失败，换号重试（第 ${attempt + 2}/${maxAttempts} 次）：` +
                     `${error.message?.slice(0, 120) || error}`
             );
+
+            // 换号之间留出间隔：连续换号猛撞上游只会触发更多 429/11128
+            if (retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
         }
     }
 
@@ -455,6 +533,9 @@ async function handleOpenAIChatCompletions(req, res) {
         });
         const response = outcome.response;
         credIndex = outcome.credIndex;
+        // 记账要按站点分开：国内站与国际站的积分是两套独立的账
+        const realm = realmKeyOf(outcome.credential);
+        const account = accountKeyOfCredIndex(credIndex);
 
         // 流式响应：使用 rewriteOpenAIStream 对 reasoning_content 做缓冲合并，避免 thinking 被逐 token 刷成多个块
         if (openAIPayload.stream) {
@@ -467,11 +548,12 @@ async function handleOpenAIChatCompletions(req, res) {
             rewriteOpenAIStream(
                 res,
                 response.body,
-                (inputTokens, outputTokens, cacheHitTokens, credit, model) => {
+                (inputTokens, outputTokens, cacheHitTokens, credit, streamModel, streamQuota) => {
                     credentialStore.incrementApiCallCount();
                     credentialStore.incrementTokenUsage(inputTokens, outputTokens, cacheHitTokens);
                     credentialStore.incrementCreditUsage(credit);
-                    credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit);
+                    credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit, realm, streamModel || model, account);
+                    recordQuotaWindow(realm, streamModel || model, streamQuota, account);
                 },
                 {
                     // 成功判定延后到流真正结束（而非拿到 200 响应头就记成功）
@@ -493,7 +575,8 @@ async function handleOpenAIChatCompletions(req, res) {
             credentialStore.incrementApiCallCount();
             credentialStore.incrementTokenUsage(inputTokens, outputTokens, cacheHitTokens);
             credentialStore.incrementCreditUsage(credit);
-            credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit);
+            credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit, realm, model, account);
+            recordQuotaWindow(realm, model, aggregated.usage?.quota, account);
 
             const openAIResponse = {
                 id: aggregated.id || `chatcmpl_${Date.now()}`,
@@ -711,6 +794,8 @@ async function handleAnthropicMessages(req, res) {
         });
         const response = outcome.response;
         credIndex = outcome.credIndex;
+        const realm = realmKeyOf(outcome.credential);
+        const account = accountKeyOfCredIndex(credIndex);
 
         // 判断是否为流式响应
         if (anthropicPayload.stream) {
@@ -755,6 +840,7 @@ async function handleAnthropicMessages(req, res) {
             let streamCacheHitTokens = 0;
             let streamCredit = 0;
             let streamModel = '';
+            let streamQuota = null;
             let sawUpstreamErrorFrame = false;
             let receivedAnyDelta = false;
             let upstreamErrorFrame = null;
@@ -799,6 +885,7 @@ async function handleAnthropicMessages(req, res) {
                         streamOutputTokens = data.usage.completion_tokens || 0;
                         streamCacheHitTokens = extractCacheHitTokens(data.usage);
                         streamCredit = data.usage.credit || 0;
+                        if (data.usage.quota && typeof data.usage.quota === 'object') streamQuota = data.usage.quota;
                     }
                     if (data.model) streamModel = data.model;
 
@@ -893,7 +980,8 @@ async function handleAnthropicMessages(req, res) {
                 credentialStore.incrementApiCallCount();
                 credentialStore.incrementTokenUsage(streamInputTokens, streamOutputTokens, streamCacheHitTokens);
                 credentialStore.incrementCreditUsage(streamCredit);
-                credentialStore.recordDailyUsage(streamInputTokens, streamOutputTokens, streamCacheHitTokens, streamCredit);
+                credentialStore.recordDailyUsage(streamInputTokens, streamOutputTokens, streamCacheHitTokens, streamCredit, realm, model, account);
+                recordQuotaWindow(realm, streamModel || model, streamQuota, account);
                 res.end();
                 // 成功判定延后到流真正结束；若中途出现过 error 帧，按上游失败归因
                 accountStreamOutcome({
@@ -925,9 +1013,10 @@ async function handleAnthropicMessages(req, res) {
                     return;
                 }
                 logger.error('Stream error:', err);
-                state.emitErrorText('模型请求异常，请稍后重试。\n' + (err?.message || ''));
-                state.finalStopReason = 'error';
-                state.endMessage('error');
+                // 上游流中断：走 Anthropic 的 error 事件通道。不要把
+                // stop_reason 写成 'error'——协议没有这个值，客户端会报
+                // 「Unhandled stop reason: error」而不是可读的上游错误。
+                state.emitError('模型请求异常，请稍后重试。\n' + (err?.message || ''));
                 res.end();
                 // 修复此前"流中途失败不入账"的缺口
                 accountStreamOutcome({
@@ -954,7 +1043,8 @@ async function handleAnthropicMessages(req, res) {
             credentialStore.incrementApiCallCount();
             credentialStore.incrementTokenUsage(inputTokens, outputTokens, cacheHitTokens);
             credentialStore.incrementCreditUsage(credit);
-            credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit);
+            credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit, realm, model, account);
+            recordQuotaWindow(realm, model, aggregated.usage?.quota, account);
 
             const openAIResponse = {
                 id: aggregated.id || `msg_${Date.now()}`,
@@ -1088,6 +1178,8 @@ async function handleResponsesAPI(req, res) {
         });
         const response = outcome.response;
         credIndex = outcome.credIndex;
+        const realm = realmKeyOf(outcome.credential);
+        const account = accountKeyOfCredIndex(credIndex);
 
         if (responsesReq.stream) {
             // 流式：解析 Chat SSE -> Responses SSE
@@ -1104,6 +1196,7 @@ async function handleResponsesAPI(req, res) {
             let streamCacheHitTokens = 0;
             let streamCredit = 0;
             let streamModel = '';
+            let streamQuota = null;
             let sawUpstreamErrorFrame = false;
             let receivedAnyDelta = false;
             let upstreamErrorFrame = null;
@@ -1135,6 +1228,7 @@ async function handleResponsesAPI(req, res) {
                         streamOutputTokens = data.usage.completion_tokens || 0;
                         streamCacheHitTokens = extractCacheHitTokens(data.usage);
                         streamCredit = data.usage.credit || 0;
+                        if (data.usage.quota && typeof data.usage.quota === 'object') streamQuota = data.usage.quota;
                     }
                     if (data.model) streamModel = data.model;
 
@@ -1163,7 +1257,8 @@ async function handleResponsesAPI(req, res) {
                 credentialStore.incrementApiCallCount();
                 credentialStore.incrementTokenUsage(streamInputTokens, streamOutputTokens, streamCacheHitTokens);
                 credentialStore.incrementCreditUsage(streamCredit);
-                credentialStore.recordDailyUsage(streamInputTokens, streamOutputTokens, streamCacheHitTokens, streamCredit);
+                credentialStore.recordDailyUsage(streamInputTokens, streamOutputTokens, streamCacheHitTokens, streamCredit, realm, model, account);
+                recordQuotaWindow(realm, streamModel || model, streamQuota, account);
                 res.end();
                 // 成功判定延后到流真正结束；若中途出现过 error 帧，按上游失败归因
                 accountStreamOutcome({
@@ -1205,7 +1300,8 @@ async function handleResponsesAPI(req, res) {
             credentialStore.incrementApiCallCount();
             credentialStore.incrementTokenUsage(inputTokens, outputTokens, cacheHitTokens);
             credentialStore.incrementCreditUsage(credit);
-            credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit);
+            credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit, realm, model, account);
+            recordQuotaWindow(realm, model, aggregated.usage?.quota, account);
 
             const chatResponse = {
                 id: aggregated.id || `chatcmpl_${Date.now()}`,
@@ -1270,6 +1366,8 @@ async function handleResponsesCompact(req, res) {
         });
         const response = outcome.response;
         credIndex = outcome.credIndex;
+        const realm = realmKeyOf(outcome.credential);
+        const account = accountKeyOfCredIndex(credIndex);
 
         const {aggregateStreamResponse} = await import('../services/codebuddy/api.js');
         const aggregated = await aggregateStreamResponse(response.body);
@@ -1283,7 +1381,8 @@ async function handleResponsesCompact(req, res) {
         credentialStore.incrementApiCallCount();
         credentialStore.incrementTokenUsage(inputTokens, outputTokens, cacheHitTokens);
         credentialStore.incrementCreditUsage(credit);
-        credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit);
+        credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit, realm, model, account);
+        recordQuotaWindow(realm, model, aggregated.usage?.quota, account);
 
         const chatResponse = {
             id: aggregated.id || `chatcmpl_${Date.now()}`,
@@ -1463,12 +1562,20 @@ function handleRoot(req, res) {
  * @param {http.IncomingMessage} req - 原始 HTTP 请求
  */
 export function handleCodebuddyResponsesWS(clientWs, req) {
+    // onUsage 在 ws-server 收尾时调用，拿不到 handleRequest 内的局部变量，
+    // 用这里记住本次请求选中的站点，积分才能记到正确的分站账上。
+    let lastRealm = 'unknown';
+    // 同理记住本次请求实际发给上游的模型：上游响应没带 model 时，用量仍要归到正确模型的额度上
+    let lastModel = 'unknown';
+    // 以及本次请求实际用的账号（凭证文件名），多账号下用量/额度要按号分账
+    let lastAccount = '';
     handleWSConnection(clientWs, {
         authenticate: () => true,
         req,
         handleRequest: async function* (payload, authResult, {signal}) {
             // Responses → Chat Completions 转换（先转换以获得模型名，用于按模型冷却判定）
             const mappedModel = mapCodebuddyModelName(payload.model);
+            lastModel = mappedModel || 'unknown';
             const chatReq = responsesRequestToChat({...payload, model: mappedModel});
 
             // 会话粘性：从原始 WS payload 提取会话键
@@ -1501,6 +1608,8 @@ export function handleCodebuddyResponsesWS(clientWs, req) {
                 });
                 response = outcome.response;
                 credIndex = outcome.credIndex;
+                lastRealm = realmKeyOf(outcome.credential);
+                lastAccount = accountKeyOfCredIndex(credIndex);
             } catch (err) {
                 throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
                     name: 'ResponsesWSError',
@@ -1524,6 +1633,7 @@ export function handleCodebuddyResponsesWS(clientWs, req) {
             let receivedAnyDelta = false;
             let upstreamErrorFrame = null;
             let streamError = null;
+            let streamQuota = null;
             // 是否把上游流完整读完：被外部 return() 提前终止（客户端关闭）时为 false，
             // 此时不能记成功——那是 client-abort 语义
             let streamCompleted = false;
@@ -1550,6 +1660,7 @@ export function handleCodebuddyResponsesWS(clientWs, req) {
                             upstreamErrorFrame = data.error;
                         }
                         if (data.choices?.[0] || data.usage) receivedAnyDelta = true;
+                        if (data.usage?.quota && typeof data.usage.quota === 'object') streamQuota = data.usage.quota;
 
                         const events = chatChunkToResponsesEvents(data, streamState);
                         for (const ev of events) {
@@ -1576,12 +1687,15 @@ export function handleCodebuddyResponsesWS(clientWs, req) {
                     receivedAnyDelta,
                     errorFrame: upstreamErrorFrame
                 });
+                recordQuotaWindow(lastRealm, lastModel, streamQuota, lastAccount);
             }
         },
-        onUsage: (inputTokens, outputTokens, cacheHitTokens, model) => {
+        onUsage: (inputTokens, outputTokens, cacheHitTokens, model, opts = {}) => {
+            const credit = Number(opts.credit) || 0;
             credentialStore.incrementApiCallCount();
             credentialStore.incrementTokenUsage(inputTokens, outputTokens, cacheHitTokens);
-            credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, model);
+            credentialStore.incrementCreditUsage(credit);
+            credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit, lastRealm, model || lastModel, lastAccount);
         }
     });
 }

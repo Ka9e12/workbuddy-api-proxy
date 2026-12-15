@@ -544,6 +544,8 @@ function convertUsage(usage) {
         input_tokens: usage.prompt_tokens || 0,
         output_tokens: usage.completion_tokens || 0,
         total_tokens: usage.total_tokens || 0,
+        // 上游按积分计费，WS 通道的用量统计只能从这里拿到 cost
+        credit: Number(usage.credit) || 0,
         input_tokens_details: {
             cached_tokens: usage.prompt_tokens_details?.cached_tokens || 0
         },

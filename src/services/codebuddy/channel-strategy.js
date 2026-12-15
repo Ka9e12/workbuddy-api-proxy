@@ -33,7 +33,9 @@
 export const STRATEGY = {
     NONE: 'none', // 直传即可，不需要改写
     STRIP: 'strip', // 剥离开头身份句
-    FOLD: 'fold' // 整条 system 折进 user
+    FOLD: 'fold', // 整条 system 折进 user
+    SPLIT: 'split', // 第三档 a：最长 system 按句界拆成多条 system
+    MINIMAL: 'minimal' // 第三档 b：句界拆分 + 最小中性 system
 };
 
 /** 记忆有效期：上游规则会变，记住太久反而拖累 */

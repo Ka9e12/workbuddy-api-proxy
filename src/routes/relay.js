@@ -878,16 +878,18 @@ async function handleAnthropicMessages(req, res) {
                     state.appendText(partialTextBuffer);
                     partialTextBuffer = '';
                 }
-                state.endMessage(state.finalStopReason, streamCacheHitTokens);
+                state.endMessage(state.finalStopReason, {
+                    inputTokens: streamInputTokens,
+                    outputTokens: streamOutputTokens,
+                    cacheHitTokens: streamCacheHitTokens
+                });
                 recordUsage(streamInputTokens, streamOutputTokens, streamCacheHitTokens, anthropicPayload.model);
                 res.end();
             });
 
             response.body.on('error', (err) => {
                 logger.error('Relay Anthropic stream error:', err);
-                state.emitErrorText('模型请求异常，请稍后重试。\n' + (err?.message || ''));
-                state.finalStopReason = 'error';
-                state.endMessage('error');
+                state.emitError('模型请求异常，请稍后重试。\n' + (err?.message || ''));
                 res.end();
             });
         } else {

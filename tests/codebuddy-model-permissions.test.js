@@ -58,6 +58,42 @@ test('6004（今日额度用完）不算不可用，且带出重置时刻', () =
     assert.match(v.reason, /2026-10-22/, '应把上游给的重置时刻透出来');
 });
 
+test('6004 带出 resetAt，且额度记录的 expiresAt 对齐上游重置时刻', async () => {
+    const future = Date.now() + 3 * 60 * 60 * 1000;
+    const pad = (n) => String(n).padStart(2, '0');
+    const d = new Date(future);
+    // 以 UTC+8 文案给出，和上游实际文案一致
+    const cst = new Date(future + 8 * 3600 * 1000);
+    const stamp = `${cst.getUTCFullYear()}-${pad(cst.getUTCMonth() + 1)}-${pad(cst.getUTCDate())} ${pad(cst.getUTCHours())}:${pad(cst.getUTCMinutes())}:${pad(cst.getUTCSeconds())} UTC+8`;
+    const v = classifyModelPermission(
+        apiError(6004, `您的使用量已超出频率限制，将在 ${stamp} 重置`)
+    );
+    assert.equal(v.kind, 'quota');
+    assert.ok(v.resetAt > 0, '应解析出重置时刻');
+    assert.ok(Math.abs(v.resetAt - future) <= 2000, `resetAt 应接近给定时刻，差 ${v.resetAt - future}ms`);
+
+    await withStore((store) => {
+        store.recordBlocked({account: 'a.json', model: 'm', error: apiError(6004, `您的使用量已超出频率限制，将在 ${stamp} 重置`)});
+        const blocked = store.isBlocked('a.json', 'm');
+        assert.equal(blocked.blocked, true);
+        assert.equal(blocked.resetAt, v.resetAt);
+        const rec = store.accounts.get('a.json').get('m');
+        assert.ok(rec.expiresAt >= v.resetAt - 1000, 'expiresAt 应对齐上游重置时刻，而不是固定的 30 分钟');
+        assert.ok(rec.expiresAt <= v.resetAt + 1000);
+    });
+});
+
+test('英文 6004 文案也能解析重置时刻', async () => {
+    const future = Date.now() + 5 * 60 * 60 * 1000;
+    const iso = new Date(future).toISOString().replace('T', ' ').slice(0, 19);
+    const v = classifyModelPermission(
+        apiError(6004, `your usage will reset at ${iso} UTC+0, alternatively ...`)
+    );
+    assert.equal(v.kind, 'quota');
+    assert.ok(v.resetAt > 0);
+    assert.ok(Math.abs(v.resetAt - future) <= 2000, `resetAt 应接近给定时刻，差 ${v.resetAt - future}ms`);
+});
+
 test('6004 没有重置时刻时也给个合理提示', () => {
     const v = classifyModelPermission(apiError(6004));
     assert.equal(v.kind, 'quota');

@@ -9,6 +9,7 @@ import logger from '../../utils/logger.js';
 import {desensitizeMessages} from './desensitize.js';
 import {stripIdentityFromPayload} from './identity-strip.js';
 import {foldSystemIntoUser} from './fold-system.js';
+import {splitLongestSystem, minimalSystemDegrade} from './system-degrade.js';
 import {
     strategyKeyAnchor,
     recallStrategyByKey,
@@ -17,6 +18,8 @@ import {
     STRATEGY
 } from './channel-strategy.js';
 import {pruneOrphanToolMessages} from './tool-pairing.js';
+import {backfillReasoningContent} from './reasoning-backfill.js';
+import {refreshCredentialSession, REFRESH_VERDICT} from './token-refresh.js';
 import {
     getCodebuddyApiUrl,
     codebuddyHeaders,
@@ -60,6 +63,8 @@ export class CodeBuddyApiError extends Error {
      * @param {Object} [extra] - 附加信息
      * @param {number|string} [extra.code] - 上游响应体里的业务 code（如 6004 / 11102 / 12153）
      * @param {object} [extra.body] - 上游响应体解析后的对象（解析失败则 undefined）
+     * @param {object} [extra.headers] - 上游响应头（小写 key）
+     * @param {string} [extra.refreshVerdict] - 401 时 refresh 求证结论：alive/dead/inconclusive
      */
     constructor(status, message, extra = {}) {
         super(message);
@@ -67,6 +72,8 @@ export class CodeBuddyApiError extends Error {
         this.status = status;
         this.code = extra.code ?? null;
         this.body = extra.body ?? null;
+        this.headers = extra.headers ?? null;
+        this.refreshVerdict = extra.refreshVerdict ?? null;
     }
 }
 
@@ -660,7 +667,7 @@ export async function createChatCompletions(payload, options = {}) {
     const requestId = options.requestId || generateCompactId();
 
     // 构建请求头
-    const headers = codebuddyHeaders(bearerToken, {
+    let headers = codebuddyHeaders(bearerToken, {
         conversationId,
         conversationRequestId,
         conversationMessageId,
@@ -700,9 +707,22 @@ export async function createChatCompletions(payload, options = {}) {
         const pruned = pruneOrphanToolMessages(requestPayload.messages);
         if (pruned.changed) {
             logger.warn(
-                `[CodeBuddy] 工具消息配对清理：丢弃 ${pruned.droppedToolMessages} 条孤儿 tool 消息，补 ${pruned.placeholders} 条占位`
+                `[CodeBuddy] 工具消息配对清理：丢弃 ${pruned.droppedToolMessages} 条孤儿 tool 消息，补 ${pruned.placeholders} 条占位，重排 ${pruned.reordered || 0} 条夹在中间的杂消息`
             );
             requestPayload.messages = pruned.messages;
+        }
+    }
+
+    // DeepSeek 系模型要求多轮回传 assistant reasoning_content：
+    // 客户端把它放在 reasoning 或干脆没带时在这里补齐。放在 normalizePayload 之前，
+    // 让字段顺序由 normalizeMessages 统一排布，不破坏前缀缓存的字节稳定。
+    if (Array.isArray(requestPayload.messages)) {
+        const filled = backfillReasoningContent(requestPayload);
+        if (filled.changed) {
+            logger.debug(
+                `[CodeBuddy] reasoning_content 回填：互拷 ${filled.copied} 条，补空格 ${filled.filled} 条`
+            );
+            requestPayload.messages = filled.messages;
         }
     }
 
@@ -720,27 +740,41 @@ export async function createChatCompletions(payload, options = {}) {
     }
 
     // 发请求抽成局部函数：11128 时需要改写请求体后重放，逻辑必须可复用。
-    // 两个标志位各守一档，保证每档只试一次 —— 同一档重试两遍没意义，只会白烧请求。
+    // 每个档位各守一个标志位，保证每档只试一次 —— 同一档重试两遍没意义，只会白烧请求。
     let identityStripped = false;
     let identityFolded = false;
+    let systemSplit = false;
+    let systemMinimal = false;
 
     // 先查策略记忆：同一个客户端形态被拦过一次后，后续请求直接采用有效档位，
-    // 不再「撞墙 → 剥离 → 折叠」重复三步。这是把「先失败再修正」的代价从每请求一次
-    // 降到每个客户端形态一次。
+    // 不再走整条「撞墙 → 剥离 → 拆分 → 折叠 → 中性」试错链。
     //
     // 键必须在任何改写之前抓取：剥离会把首句删掉，改写后再取就对不上读时的键了。
     const strategyAnchor = strategyKeyAnchor(normalizedBody);
     const knownStrategy = recallStrategyByKey(strategyAnchor, baseUrl);
+    // 记忆档位会原地改写 messages。若上游规则变了、这一档这次没生效，
+    // 需要恢复原始 messages 再从轻到重试错，否则会在已改写的 payload 上叠加污染。
+    const originalMessages = knownStrategy ? structuredClone(normalizedBody.messages) : null;
     if (knownStrategy === STRATEGY.STRIP) {
         const pre = tryStripIdentity(normalizedBody, baseUrl);
         if (pre.stripped) {
             identityStripped = true;
             logger.debug(`[CodeBuddy] 按记忆预先剥离身份句 ${pre.bytes} 字节`);
         }
+    } else if (knownStrategy === STRATEGY.SPLIT) {
+        if (splitLongestSystem(normalizedBody)) {
+            systemSplit = true;
+            logger.debug('[CodeBuddy] 按记忆预先按句界拆分 system');
+        }
     } else if (knownStrategy === STRATEGY.FOLD) {
         if (foldSystemIntoUser(normalizedBody)) {
             identityFolded = true;
             logger.debug('[CodeBuddy] 按记忆预先折叠 system 到 user');
+        }
+    } else if (knownStrategy === STRATEGY.MINIMAL) {
+        if (minimalSystemDegrade(normalizedBody)) {
+            systemMinimal = true;
+            logger.debug('[CodeBuddy] 按记忆预先降级为最小中性 system');
         }
     }
 
@@ -759,28 +793,58 @@ export async function createChatCompletions(payload, options = {}) {
 
     let response = await send(JSON.stringify(normalizedBody));
 
+    // ===== 401 刷新求证 + 重放（2A） =====
+    //
+    // 网关 401 有两种来源：会话真失效（token 过期/被吊销），或边缘/WAF 瞬时拦截。
+    // 只看 401 无法区分，而两者处置相反：真失效必须换号并累计计死，瞬时拦截不该罚号。
+    // 用 refresh token 向刷新端点求证：
+    //   alive  → 刷新拿到新 AT，原地重放一次（账号仍健康；轮换的新 token 已由
+    //            refreshCredentialSession 写回凭证文件，重启后不掉登录）
+    //   dead   → 明确拒绝，交由 auth.js 按连续次数计死
+    //   inconclusive → 不罚号，仅换号重试
+    // 重放最多一次，且跳过已是重放请求的半成品状态，避免循环。
+    let refreshVerdict = null;
+    let refreshedTokens = null;
+    if (response.status === 401 && !options.skipAuthRefresh) {
+        const result = await refreshCredentialSession(credential);
+        refreshVerdict = result.verdict;
+        if (result.verdict === REFRESH_VERDICT.ALIVE && result.tokens?.accessToken) {
+            refreshedTokens = result.tokens;
+            if (headers && typeof headers === 'object') {
+                headers.Authorization = `Bearer ${refreshedTokens.accessToken}`;
+            }
+            logger.warn(`[CodeBuddy] 401 后刷新成功，携带新 token 重放一次`);
+            response = await send(JSON.stringify(normalizedBody));
+        }
+    }
+
     if (response.status >= 400) {
         let errorBody = await readBody(response.body);
         let {code, body: parsedBody} = parseUpstreamError(errorBody);
 
         logger.error(`CodeBuddy API error: ${response.status} - ${errorBody.slice(0, 300)}`);
 
-        // ===== 11128 两级降级 =====
+        // ===== 11128 四档降级 =====
         //
         // 上游对 system 做「精确整句」黑名单扫描，命中即回 11128。
-        // 降级分两档，从代价小的往上试，每档只试一次：
+        // 降级从代价小的往上试，每档只试一次：
         //
         //   ① 剥离：只删掉那句身份声明，system 其余内容与优先级原样保留。
-        //   ② 折叠：把整条 system 挪进第一条 user 的 <client_instructions>，
+        //   ② 拆分：把最长的一条 system 按句界拆成多条 system。文本一个字不改、
+        //      仍在 system 通道，只是断开「连续原文」—— 上游按连续原文匹配指纹，
+        //      句界一断就失配，模型指令优先级不受损。
+        //   ③ 折叠：把整条 system 挪进第一条 user 的 <client_instructions>，
         //      system 换成一句中性文案。上游不再扫得到身份句，但 system 优先级没了。
+        //   ④ 最小中性：system 换成极简中性句（原文搬进 user），连折叠档的中性句
+        //      本身都可能被新规则误伤时的最后兜底。
         //
-        // 为什么要留 ②：黑名单是「精确句」，上游随时可能新增。只有 ① 的话，
-        // 新句子一来就直接 400，用户只能等我们更新代码。② 是不依赖具体句子的兜底，
+        // 为什么要留后面几档：黑名单是「精确句」，上游随时可能新增。只有 ① 的话，
+        // 新句子一来就直接 400，用户只能等我们更新代码。后面几档不依赖具体句子，
         // 代价是丢了 system 优先级 —— 但总比整条请求失败好。
         if (isWafBlockCode(code) && !options.skipChannelRemediation) {
             // 首次被拦就留证据：降级若最终成功，这条 11128 就没有下文了，
             // 事后完全不知道上游为什么拦。落盘必须在降级之前。
-            if (resolveDebugDump() && !identityStripped && !identityFolded) {
+            if (resolveDebugDump() && !identityStripped && !identityFolded && !systemSplit && !systemMinimal) {
                 dumpPayload(normalizedBody, {
                     code,
                     model: payload.model,
@@ -789,9 +853,23 @@ export async function createChatCompletions(payload, options = {}) {
                 });
             }
 
-            // 记忆里的策略这次没生效（说明上游规则变了）：摘掉它，回落到试错
+            // 记忆里的策略这次没生效（说明上游规则变了）：摘掉它，回落到试错。
+            // 记忆档位已原地改写过 messages，先恢复原始结构再从轻到重试错，
+            // 否则会在改写过的 payload 上叠加改写（例如折叠后拆分已不存在的 system）。
             if (knownStrategy) {
                 forgetStrategyByKey(strategyAnchor, baseUrl);
+                if (originalMessages) {
+                    normalizedBody.messages = originalMessages;
+                    identityStripped = false;
+                    identityFolded = false;
+                    systemSplit = false;
+                    systemMinimal = false;
+                    // 记住已试过且失败的档位，避免恢复后重复烧一次请求
+                    if (knownStrategy === STRATEGY.STRIP) identityStripped = true;
+                    else if (knownStrategy === STRATEGY.SPLIT) systemSplit = true;
+                    else if (knownStrategy === STRATEGY.FOLD) identityFolded = true;
+                    else if (knownStrategy === STRATEGY.MINIMAL) systemMinimal = true;
+                }
                 logger.debug(`[CodeBuddy] 记忆的策略 ${knownStrategy} 未生效，已清除`);
             }
 
@@ -818,15 +896,34 @@ export async function createChatCompletions(payload, options = {}) {
                 }
             }
 
-            // ② 折叠（仅在仍是 11128 时）
+            // ② 句界拆分（仅在仍是 11128 时）
+            if (isWafBlockCode(code) && !systemSplit) {
+                if (splitLongestSystem(normalizedBody)) {
+                    logger.warn('[CodeBuddy] 剥离不足，按句界拆分 system 后重放');
+                    systemSplit = true;
+                    response = await send(JSON.stringify(normalizedBody));
+                    if (response.status < 400) {
+                        rememberStrategyByKey(strategyAnchor, baseUrl, STRATEGY.SPLIT);
+                        logger.debug('[CodeBuddy] 已记住策略: split');
+                        return response;
+                    }
+                    errorBody = await readBody(response.body);
+                    ({code, body: parsedBody} = parseUpstreamError(errorBody));
+                    logger.error(
+                        `[CodeBuddy] 句界拆分后重放仍失败: ${response.status} - ${errorBody.slice(0, 200)}`
+                    );
+                }
+            }
+
+            // ③ 折叠（仅在仍是 11128 时）
             if (isWafBlockCode(code) && !identityFolded) {
                 const folded = foldSystemIntoUser(normalizedBody);
                 if (folded) {
-                    logger.warn('[CodeBuddy] 剥离不足，改用折叠 system 到 user 重放');
+                    logger.warn('[CodeBuddy] 拆分不足，改用折叠 system 到 user 重放');
                     identityFolded = true;
                     response = await send(JSON.stringify(normalizedBody));
                     if (response.status < 400) {
-                        // 记下来：下次直接折叠，省掉「撞墙 + 剥离」两步
+                        // 记下来：下次直接折叠，省掉「撞墙 + 剥离 + 拆分」三步
                         rememberStrategyByKey(strategyAnchor, baseUrl, STRATEGY.FOLD);
                         logger.debug('[CodeBuddy] 已记住策略: fold');
                         return response;
@@ -839,7 +936,26 @@ export async function createChatCompletions(payload, options = {}) {
                 }
             }
 
-            // 两档都试过仍被拦：留现场指纹与可选落盘，便于后续补黑名单
+            // ④ 最小中性 system（仅在仍是 11128 时）
+            if (isWafBlockCode(code) && !systemMinimal) {
+                if (minimalSystemDegrade(normalizedBody)) {
+                    logger.warn('[CodeBuddy] 折叠不足，改用最小中性 system 重放');
+                    systemMinimal = true;
+                    response = await send(JSON.stringify(normalizedBody));
+                    if (response.status < 400) {
+                        rememberStrategyByKey(strategyAnchor, baseUrl, STRATEGY.MINIMAL);
+                        logger.debug('[CodeBuddy] 已记住策略: minimal');
+                        return response;
+                    }
+                    errorBody = await readBody(response.body);
+                    ({code, body: parsedBody} = parseUpstreamError(errorBody));
+                    logger.error(
+                        `[CodeBuddy] 最小中性 system 重放仍失败: ${response.status} - ${errorBody.slice(0, 200)}`
+                    );
+                }
+            }
+
+            // 四档都试过仍被拦：留现场指纹与可选落盘，便于后续补黑名单
             logger.warn(`[CodeBuddy] 11128 现场指纹: ${describePayloadShape(normalizedBody)}`);
             if (resolveDebugDump()) {
                 dumpPayload(normalizedBody, {code, model: payload.model, upstream: baseUrl});
@@ -849,7 +965,7 @@ export async function createChatCompletions(payload, options = {}) {
         throw new CodeBuddyApiError(
             response.status,
             `CodeBuddy API error: ${response.status} - ${errorBody}`,
-            {code, body: parsedBody}
+            {code, body: parsedBody, refreshVerdict}
         );
     }
 

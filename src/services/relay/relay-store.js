@@ -4,12 +4,13 @@
  * @module services/relay/relay-store
  */
 
-import {readFileSync, writeFileSync, mkdirSync, existsSync} from 'fs';
+import {readFileSync, mkdirSync, existsSync} from 'fs';
 import {join} from 'path';
 import logger from '../../utils/logger.js';
 import {RELAY_CREDS_DIR} from './config.js';
 import {UpstreamManager} from './upstream-manager.js';
 import {broadcast} from '../../utils/cluster-broadcaster.js';
+import {writeJsonAtomic} from '../../utils/atomic-store.js';
 
 const USAGE_FILE = 'usage.json';
 const DAILY_USAGE_FILE = 'daily_usage.json';
@@ -67,7 +68,7 @@ class RelayStore {
     }
 
     _saveUsage() {
-        writeFileSync(this.usageFile, JSON.stringify({
+        writeJsonAtomic(this.usageFile, {
             api_call_count: this.apiCallCount,
             input_tokens: this.inputTokens,
             output_tokens: this.outputTokens,
@@ -76,7 +77,7 @@ class RelayStore {
             custom_input_tokens: this.customInputTokens,
             custom_output_tokens: this.customOutputTokens,
             custom_cache_hit_tokens: this.customCacheHitTokens
-        }, null, 2), 'utf8');
+        }, {spaces: 2, backup: true});
         this.dirtyCount = 0;
     }
 
@@ -187,7 +188,7 @@ class RelayStore {
                 if (mk < cutoffKey) delete dailyData[mk];
             }
 
-            writeFileSync(this.dailyUsageFile, JSON.stringify(dailyData, null, 2), 'utf8');
+            writeJsonAtomic(this.dailyUsageFile, dailyData, {spaces: 2, backup: true});
             this._dailyBuffer = {};
             this._dailyDirtyCount = 0;
         } catch (err) {

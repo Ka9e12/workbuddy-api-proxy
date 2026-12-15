@@ -4,13 +4,14 @@
  * @module services/codebuddy/tenant-token-manager
  */
 
-import {readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlinkSync} from 'fs';
+import {readFileSync, existsSync, mkdirSync, readdirSync, unlinkSync} from 'fs';
 import {join, basename} from 'path';
 import logger from '../../utils/logger.js';
 import {formatDuration} from '../../utils/helpers.js';
 import {intEnv} from '../../utils/env.js';
 import {DEFAULT_BASE_URL, getCodebuddyBaseUrl, BLOCKED_DOMAINS} from './config.js';
 import {broadcast} from '../../utils/cluster-broadcaster.js';
+import {writeJsonAtomic, readJsonWithFallback} from '../../utils/atomic-store.js';
 
 class TenantTokenManager {
     /**
@@ -35,9 +36,13 @@ class TenantTokenManager {
         // reason ∈ 'soft'(429) / 'balance'(402) / 'not_found'(404) / 'breaker'(连续5xx熔断)
         this.rateLimitedIndexes = new Map();
 
-        // 模型级冷却：`${index}:${model}` → expiry 时间戳
+        // 模型级冷却：`${index}:${model}` → {expiry, resetAt, source}
         // 上游 code 6004 是"该模型用量超限"，不是账号整体被限；切模型立即可用
+        // resetAt 为上游明确给出的重置墙钟（毫秒时间戳），无则回退到指数退避
+        // source ∈ 'quota'(6004) / 'soft'(429) / null
         this.modelCooldowns = new Map();
+        // 模型级软冷却连续次数：`${index}:${model}` → {count, firstAt, lastAt}
+        this.modelSoftStreaks = new Map();
 
         // 连续失败计数：index → {count, firstAt, lastAt}（5xx 熔断用；成功或冷却过期清零）
         // 带时间戳是为了加"时间窗口"：窗口外的散点失败不该被凑成"连续 N 次"（否则几天前
@@ -45,6 +50,10 @@ class TenantTokenManager {
         this.failureStreaks = new Map();
         // 软冷却连续次数：index → {count, firstAt, lastAt}（429 指数退避用；与熔断计数独立）
         this.softStreaks = new Map();
+        // 会话失效（401 经 refresh 求证明确 dead）连续计数：index → count。
+        // 单次 dead 可能是上游轮换窗口的瞬时拒绝，连续累积到阈值才禁用，
+        // 避免一次抖动直接掉一个可用号。持久化时按文件名存，增删凭证下标平移不受影响。
+        this.sessionDeadFails = new Map();
         // 3) 兜底探测标记：本次选号是否走了全池冷却的兜底路径（用于不推进软冷却计数）
         this.lastPickWasFallback = false;
 
@@ -100,6 +109,8 @@ class TenantTokenManager {
     static BREAKER_BASE = 30 * 60 * 1000;
     /** 熔断指数退避封顶（6 小时） */
     static BREAKER_MAX = 6 * 60 * 60 * 1000;
+    /** 会话失效（refresh 反复明确拒绝）累计多少次后禁用凭证 */
+    static SESSION_DEAD_THRESHOLD = 3;
     /** 模型级冷却默认时长（5 分钟） */
     static MODEL_COOLDOWN = 5 * 60 * 1000;
     /** 会话粘性绑定默认 TTL（30 分钟） */
@@ -184,6 +195,9 @@ class TenantTokenManager {
         }
         for (const key of this.softStreaks.keys()) {
             if (key >= this.credentials.length) this.softStreaks.delete(key);
+        }
+        for (const key of this.sessionDeadFails.keys()) {
+            if (key >= this.credentials.length) this.sessionDeadFails.delete(key);
         }
 
         this._prunePriorityOrder();
@@ -341,8 +355,8 @@ class TenantTokenManager {
     loadState() {
         try {
             if (existsSync(this.stateFile)) {
-                const content = readFileSync(this.stateFile, 'utf8');
-                const state = JSON.parse(content);
+                const {data: state} = readJsonWithFallback(this.stateFile, null);
+                if (!state || typeof state !== 'object') return;
 
                 const savedManualIndex = state.manualSelectedIndex;
                 if (
@@ -380,6 +394,20 @@ class TenantTokenManager {
                         this.currentIndex = state.currentIndex;
                     }
                 }
+
+                // 会话失效计数按文件名恢复（下标会随凭证增删平移）
+                if (state.sessionDeadFails && typeof state.sessionDeadFails === 'object') {
+                    const nameToIndex = new Map(
+                        this.credentials.map((c, i) => [basename(c.filePath), i])
+                    );
+                    for (const [filename, rawCount] of Object.entries(state.sessionDeadFails)) {
+                        const count = Number(rawCount);
+                        const idx = nameToIndex.get(filename);
+                        if (idx !== undefined && Number.isFinite(count) && count > 0) {
+                            this.sessionDeadFails.set(idx, count);
+                        }
+                    }
+                }
             }
         } catch (error) {
             logger.warn(`Failed to load tenant manager state: ${error.message}`);
@@ -393,6 +421,12 @@ class TenantTokenManager {
         try {
             this.ensureDirExists();
 
+            const sessionDeadFails = {};
+            for (const [index, count] of this.sessionDeadFails) {
+                const key = this._credentialKey(index);
+                if (key && count > 0) sessionDeadFails[key] = count;
+            }
+
             const state = {
                 autoRotationEnabled: this.autoRotationEnabled,
                 currentIndex: this.currentIndex,
@@ -400,10 +434,11 @@ class TenantTokenManager {
                 rotationCount: this.rotationCount,
                 disabledIndexes: this.disabledIndexes,
                 priorityOrder: this.priorityOrder,
+                sessionDeadFails,
                 savedAt: Date.now()
             };
 
-            writeFileSync(this.stateFile, JSON.stringify(state, null, 2), 'utf8');
+            writeJsonAtomic(this.stateFile, state, {spaces: 2, backup: true});
         } catch (error) {
             logger.error(`Failed to save tenant manager state: ${error.message}`);
         }
@@ -909,9 +944,22 @@ class TenantTokenManager {
             }
         }
         // 清理过期的模型级冷却
-        for (const [key, expiry] of this.modelCooldowns) {
-            if (now >= expiry) this.modelCooldowns.delete(key);
+        for (const [key, rec] of this.modelCooldowns) {
+            if (now >= this._modelCooldownExpiry(rec)) {
+                this.modelCooldowns.delete(key);
+                this.modelSoftStreaks.delete(key);
+            }
         }
+    }
+
+    /**
+     * 取模型级冷却记录的到期时间，兼容旧版 number 值
+     * @param {number|{expiry:number}} rec
+     * @returns {number}
+     */
+    _modelCooldownExpiry(rec) {
+        if (typeof rec === 'number') return rec;
+        return Number(rec?.expiry) || 0;
     }
 
     /**
@@ -932,14 +980,26 @@ class TenantTokenManager {
         // 模型级冷却：键形如 `${index}:${model}`
         if (this.modelCooldowns.size > 0) {
             const shiftedModel = new Map();
-            for (const [key, expiry] of this.modelCooldowns) {
+            for (const [key, rec] of this.modelCooldowns) {
                 const sep = String(key).indexOf(':');
                 const idx = Number(String(key).slice(0, sep));
                 const model = String(key).slice(sep + 1);
                 if (idx === removedIndex) continue;
-                shiftedModel.set(`${idx > removedIndex ? idx - 1 : idx}:${model}`, expiry);
+                shiftedModel.set(`${idx > removedIndex ? idx - 1 : idx}:${model}`, rec);
             }
             this.modelCooldowns = shiftedModel;
+        }
+
+        if (this.modelSoftStreaks.size > 0) {
+            const shiftedModelStreaks = new Map();
+            for (const [key, rec] of this.modelSoftStreaks) {
+                const sep = String(key).indexOf(':');
+                const idx = Number(String(key).slice(0, sep));
+                const model = String(key).slice(sep + 1);
+                if (idx === removedIndex) continue;
+                shiftedModelStreaks.set(`${idx > removedIndex ? idx - 1 : idx}:${model}`, rec);
+            }
+            this.modelSoftStreaks = shiftedModelStreaks;
         }
 
         for (const map of [this.failureStreaks, this.softStreaks]) {
@@ -952,6 +1012,15 @@ class TenantTokenManager {
             // 泛型平移：只依赖 key，值结构（number → {count, firstAt, lastAt}）变化不影响
             if (map === this.failureStreaks) this.failureStreaks = shifted;
             else this.softStreaks = shifted;
+        }
+
+        if (this.sessionDeadFails.size > 0) {
+            const shifted = new Map();
+            for (const [key, val] of this.sessionDeadFails) {
+                if (key === removedIndex) continue;
+                shifted.set(key > removedIndex ? key - 1 : key, val);
+            }
+            this.sessionDeadFails = shifted;
         }
     }
 
@@ -980,20 +1049,62 @@ class TenantTokenManager {
 
     /**
      * 标记模型级冷却（上游 code 6004：该模型用量超限，账号整体仍可用）
+     * 若上游给了明确的重置时刻（resetAt）则对齐墙钟，不做指数叠加；
+     * 否则按 durationMs（默认 MODEL_COOLDOWN）冷却。
      * @param {number} index - 凭证索引
      * @param {string} model - 模型名
      * @param {number} [durationMs] - 冷却时长，默认 5 分钟
+     * @param {Object} [opts]
+     * @param {number} [opts.resetAt] - 上游重置时刻（毫秒时间戳），优先级高于 durationMs
+     * @param {string} [opts.source] - 冷却来源标签（quota/soft）
      */
-    markModelCooldown(index, model, durationMs) {
-        if (!model || !Number.isInteger(index) || index < 0 || index >= this.credentials.length) return;
-        const duration = durationMs || TenantTokenManager.MODEL_COOLDOWN;
+    markModelCooldown(index, model, durationMs, {resetAt = 0, source = 'quota'} = {}) {
+        if (!model || !Number.isInteger(index) || index < 0 || index >= this.credentials.length) return 0;
+        const now = Date.now();
+        const aligned = Number(resetAt) > now ? Number(resetAt) : 0;
+        // 墙钟对齐时不再叠加基础时长：上游说几点恢复就是几点
+        const expiry = aligned || now + (durationMs || TenantTokenManager.MODEL_COOLDOWN);
         const key = `${index}:${model}`;
-        const expiry = Date.now() + duration;
         const existing = this.modelCooldowns.get(key);
-        if (existing && existing >= expiry) return;
-        this.modelCooldowns.set(key, expiry);
+        const existingExpiry = existing ? this._modelCooldownExpiry(existing) : 0;
+        if (existingExpiry >= expiry) return existingExpiry - now;
+        this.modelCooldowns.set(key, {expiry, resetAt: aligned || null, source});
         const filename = basename(this.credentials[index].filePath);
-        logger.warn(`Credential #${index} (${filename}) 模型 ${model} 冷却 ${Math.round(duration / 1000)}s`);
+        const how = aligned ? `对齐上游重置时刻 ${new Date(aligned).toISOString()}` : `${Math.round((expiry - now) / 1000)}s`;
+        logger.warn(`Credential #${index} (${filename}) 模型 ${model} 冷却 ${how}`);
+        return expiry - now;
+    }
+
+    /**
+     * 记录一次模型级 429 软冷却（不污染账号其它模型）
+     * 有上游重置时刻则对齐墙钟；否则按连续次数指数退避并封顶 SOFT_RATE_MAX。
+     * 处于模型冷却中的兜底探测（fromFallback）不推进连续计数。
+     * @param {number} index
+     * @param {string} model
+     * @param {Object} [opts]
+     * @param {number} [opts.resetAt] - 上游重置时刻（毫秒时间戳）
+     * @param {boolean} [opts.fromFallback=false]
+     * @returns {number} 本次冷却时长（毫秒）
+     */
+    noteModelSoftRateLimit(index, model, {resetAt = 0, fromFallback = false} = {}) {
+        if (!model || !Number.isInteger(index) || index < 0 || index >= this.credentials.length) return 0;
+        const now = Date.now();
+        const aligned = Number(resetAt) > now ? Number(resetAt) : 0;
+        if (aligned) {
+            // 上游给了墙钟：直接对齐，不叠加退避
+            this.markModelCooldown(index, model, aligned - now, {resetAt: aligned, source: 'soft'});
+            return aligned - now;
+        }
+        const key = `${index}:${model}`;
+        const streak = fromFallback
+            ? 1
+            : this._bumpStreak(this.modelSoftStreaks, key, this.softWindowMs).count;
+        const duration = Math.min(
+            TenantTokenManager.SOFT_RATE_BASE * 2 ** (streak - 1),
+            TenantTokenManager.SOFT_RATE_MAX
+        );
+        this.markModelCooldown(index, model, duration, {source: 'soft'});
+        return duration;
     }
 
     /**
@@ -1004,10 +1115,13 @@ class TenantTokenManager {
      */
     isModelCooled(index, model) {
         if (!model) return false;
-        const expiry = this.modelCooldowns.get(`${index}:${model}`);
-        if (!expiry) return false;
+        const key = `${index}:${model}`;
+        const rec = this.modelCooldowns.get(key);
+        if (!rec) return false;
+        const expiry = this._modelCooldownExpiry(rec);
         if (Date.now() >= expiry) {
-            this.modelCooldowns.delete(`${index}:${model}`);
+            this.modelCooldowns.delete(key);
+            this.modelSoftStreaks.delete(key);
             return false;
         }
         return true;
@@ -1102,6 +1216,92 @@ class TenantTokenManager {
     }
 
     /**
+     * 把刷新得到的新 token 写回内存与磁盘
+     *
+     * 刷新会轮换 refresh token：只改内存不落盘，重启后旧 RT 已失效，
+     * 下次 401 求证会直接把健康号判死。落盘复用同一凭证文件与原子写。
+     * @param {number} index
+     * @param {{accessToken: string, refreshToken?: string, expiresIn?: number, domain?: string}} tokens
+     * @returns {boolean}
+     */
+    applyRefreshedTokens(index, tokens) {
+        if (!Number.isInteger(index) || index < 0 || index >= this.credentials.length) return false;
+        const entry = this.credentials[index];
+        if (!entry?.data || !tokens?.accessToken) return false;
+
+        const now = Math.floor(Date.now() / 1000);
+        entry.data.bearer_token = tokens.accessToken;
+        if (tokens.refreshToken) entry.data.refresh_token = tokens.refreshToken;
+        if (tokens.domain) entry.data.domain = tokens.domain;
+        entry.data.created_at = now;
+        if (Number.isFinite(tokens.expiresIn) && tokens.expiresIn > 0) {
+            entry.data.expires_in = tokens.expiresIn;
+        }
+
+        try {
+            this.ensureDirExists();
+            writeJsonAtomic(entry.filePath, entry.data, {spaces: 4, backup: true});
+            logger.info(`[CodeBuddy] 凭证 #${index} token 刷新结果已写回`);
+            broadcast('codebuddy-credentials-changed').catch(() => {});
+            return true;
+        } catch (error) {
+            logger.error(`[CodeBuddy] 凭证 #${index} 写回刷新 token 失败: ${error.message}`);
+            return false;
+        }
+    }
+
+    /**
+     * 记录一次「refresh 明确判定会话失效（dead）」。
+     * 首次 dead 先容忍，连续累加到达阈值才禁用该凭证，避免单次上游拒绝误杀健康号。
+     * 需要持久化：重启后计数归零会让已失效的号重新被选中。
+     * @param {number} index
+     * @returns {{count: number, disabled: boolean, threshold: number}}
+     */
+    noteSessionDead(index) {
+        const threshold = TenantTokenManager.SESSION_DEAD_THRESHOLD;
+        if (!Number.isInteger(index) || index < 0 || index >= this.credentials.length) {
+            return {count: 0, disabled: false, threshold};
+        }
+        const count = (this.sessionDeadFails.get(index) || 0) + 1;
+        this.sessionDeadFails.set(index, count);
+        let disabled = false;
+        if (count >= threshold) {
+            if (!this.disabledIndexes.includes(index)) {
+                this.disabledIndexes.push(index);
+            }
+            disabled = true;
+            if (this.manualSelectedIndex === index) this.manualSelectedIndex = null;
+            if (this.currentIndex === index) {
+                const nextAvailable = this.credentials.findIndex(
+                    (_, i) => !this.disabledIndexes.includes(i) && !this.isTokenExpired(this.credentials[i].data)
+                );
+                this.currentIndex = nextAvailable >= 0 ? nextAvailable : 0;
+                this.usageCount = 0;
+            }
+            logger.warn(
+                `[CodeBuddy] 凭证 #${index} 连续 ${count} 次 refresh 明确拒绝，已禁用`
+            );
+        } else {
+            logger.warn(
+                `[CodeBuddy] 凭证 #${index} refresh 明确拒绝（${count}/${threshold}，暂不禁用）`
+            );
+        }
+        this.saveState();
+        return {count, disabled, threshold};
+    }
+
+    /**
+     * 清零某项凭证的会话失效计数（成功调用或手动重置后调用）
+     * @param {number} index
+     */
+    clearSessionDead(index) {
+        if (!Number.isInteger(index)) return;
+        if (this.sessionDeadFails.delete(index)) {
+            this.saveState();
+        }
+    }
+
+    /**
      * 记录一次成功：清零连续失败/软冷却计数
      * @param {number} index
      */
@@ -1109,6 +1309,8 @@ class TenantTokenManager {
         if (!Number.isInteger(index)) return;
         this.failureStreaks.delete(index);
         this.softStreaks.delete(index);
+        // 成功调用本身就证明会话仍有效
+        this.sessionDeadFails.delete(index);
     }
 
     /**
@@ -1142,6 +1344,7 @@ class TenantTokenManager {
         this.rateLimitedIndexes.delete(index);
         this.failureStreaks.delete(index);
         this.softStreaks.delete(index);
+        this.sessionDeadFails.delete(index);
         for (const key of [...this.modelCooldowns.keys()]) {
             if (String(key).startsWith(`${index}:`)) this.modelCooldowns.delete(key);
         }
@@ -1199,7 +1402,7 @@ class TenantTokenManager {
             if (existing) {
                 try {
                     this.ensureDirExists();
-                    writeFileSync(existing.filePath, JSON.stringify(credentialData, null, 4), 'utf8');
+                    writeJsonAtomic(existing.filePath, credentialData, {spaces: 4, backup: true});
                     logger.debug(`Updated existing credential for user: ${userId}`);
                     this.loadAllTokens();
                     this.autoSelectByUserId(userId);
@@ -1228,7 +1431,7 @@ class TenantTokenManager {
 
         try {
             this.ensureDirExists();
-            writeFileSync(filePath, JSON.stringify(credentialData, null, 4), 'utf8');
+            writeJsonAtomic(filePath, credentialData, {spaces: 4, backup: true});
             logger.debug(`Added new tenant credential: ${filename}`);
             this.loadAllTokens();
             this.autoSelectByUserId(userId);
@@ -1490,18 +1693,22 @@ class TenantTokenManager {
             // 模型级冷却清单（账号仍可用，仅这些模型被锁；顺带惰性清理过期项）
             const nowMs = Date.now();
             const modelCooldowns = [];
-            for (const [key, expiry] of this.modelCooldowns) {
+            for (const [key, rec] of this.modelCooldowns) {
                 const sep = String(key).indexOf(':');
                 if (Number(String(key).slice(0, sep)) !== index) continue;
+                const expiry = this._modelCooldownExpiry(rec);
                 if (nowMs >= expiry) {
                     this.modelCooldowns.delete(key);
+                    this.modelSoftStreaks.delete(key);
                     continue;
                 }
                 const remainingMs = expiry - nowMs;
                 modelCooldowns.push({
                     model: String(key).slice(sep + 1),
                     remainingMs,
-                    remainingStr: formatDuration(remainingMs)
+                    remainingStr: formatDuration(remainingMs),
+                    resetAt: rec?.resetAt ?? null,
+                    source: rec?.source ?? null
                 });
             }
             modelCooldowns.sort((a, b) => a.remainingMs - b.remainingMs);
@@ -1546,6 +1753,8 @@ class TenantTokenManager {
                 scope: data.scope,
                 domain: data.domain,
                 hasRefreshToken: !!data.refresh_token,
+                sessionDeadFails: this.sessionDeadFails.get(index) || 0,
+                sessionDeadThreshold: TenantTokenManager.SESSION_DEAD_THRESHOLD,
                 baseUrl: getCodebuddyBaseUrl(data.base_url),
                 enterpriseId: data.enterprise_id || '',
                 enterpriseName: data.enterprise_name || '',

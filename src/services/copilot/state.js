@@ -4,10 +4,29 @@
  */
 
 import fs from 'fs';
+import {writeFileSync, unlinkSync, renameSync} from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import logger from '../../utils/logger.js';
 import {broadcast} from '../../utils/cluster-broadcaster.js';
+
+/**
+ * 原子写文本文件（同目录 tmp + rename，Windows 下失败回退直接写）
+ */
+function writeTextAtomic(filePath, content) {
+    const tmp = `${filePath}.tmp.${process.pid}`;
+    try {
+        writeFileSync(tmp, content, 'utf8');
+        renameSync(tmp, filePath);
+    } catch {
+        writeFileSync(filePath, content, 'utf8');
+        try {
+            unlinkSync(tmp);
+        } catch {
+            /* ignore */
+        }
+    }
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,7 +96,7 @@ class CopilotState {
      */
     saveGithubToken(token) {
         ensureStateDir();
-        fs.writeFileSync(GITHUB_TOKEN_FILE, token, 'utf8');
+        writeTextAtomic(GITHUB_TOKEN_FILE, token);
         this.githubToken = token;
         logger.info('Saved GitHub token to file');
     }
@@ -90,7 +109,7 @@ class CopilotState {
     saveCopilotToken(token, expiresAt) {
         ensureStateDir();
         const data = {token, expires_at: expiresAt};
-        fs.writeFileSync(COPILOT_TOKEN_FILE, JSON.stringify(data), 'utf8');
+        writeTextAtomic(COPILOT_TOKEN_FILE, JSON.stringify(data));
         this.copilotToken = token;
         this.copilotTokenExpiresAt = expiresAt;
     }
@@ -101,7 +120,7 @@ class CopilotState {
      */
     saveUserInfo(userInfo) {
         ensureStateDir();
-        fs.writeFileSync(USER_INFO_FILE, JSON.stringify(userInfo, null, 2), 'utf8');
+        writeTextAtomic(USER_INFO_FILE, JSON.stringify(userInfo, null, 2));
         this.userInfo = userInfo;
         logger.info('Saved user info to file');
     }
@@ -134,9 +153,9 @@ class CopilotState {
         try {
             ensureStateDir();
             // 写空内容而非删除文件，以便集群广播时其他 worker 可以 reload
-            fs.writeFileSync(GITHUB_TOKEN_FILE, '', 'utf8');
-            fs.writeFileSync(COPILOT_TOKEN_FILE, '{}', 'utf8');
-            fs.writeFileSync(USER_INFO_FILE, '{}', 'utf8');
+            writeTextAtomic(GITHUB_TOKEN_FILE, '');
+            writeTextAtomic(COPILOT_TOKEN_FILE, '{}');
+            writeTextAtomic(USER_INFO_FILE, '{}');
             logger.info('Cleared all state files');
         } catch (error) {
             logger.error('Failed to clear state:', error);

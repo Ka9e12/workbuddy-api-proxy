@@ -7,7 +7,7 @@
 import {createHash} from 'crypto';
 import {isAdminAuthEnabled, isGatewayAuthEnabled, verifyAdminCredentials, authenticateGatewayRequest, clearAdminCredentials, setAdminCredentials} from './auth.js';
 import {rsaKeyManager} from './rsa-keys.js';
-import {createSessionToken, verifySessionToken, parseCookies, getCookieName, createSessionCookie, clearSessionCookie, shouldRenewSession} from './session.js';
+import {createSessionToken, verifySessionToken, parseCookies, getCookieName, createSessionCookie, clearSessionCookie, shouldRenewSession, revokeAllSessions} from './session.js';
 import {adminRateLimiter, apiRateLimiter} from './rate-limit.js';
 import {getLoginHtml} from './login-page.js';
 import {broadcast} from '../../utils/cluster-broadcaster.js';
@@ -203,14 +203,19 @@ export async function handleSetCredentials(req, res) {
             sendJson(res, 400, {error: result.error || '设置失败'});
             return;
         }
-        // 集群模式下通知其他 worker 同步设置
+        // 改密后旧 cookie 必须全部失效
+        revokeAllSessions();
+        // 集群模式下通知其他 worker 同步设置并吊销其内存中的旧会话
         broadcast('admin-credentials-set', {
             username: (username && String(username).trim()) || 'admin',
             passwordHash: createHash('sha256').update(String(password)).digest('hex')
         }).catch(() => {});
+        // 当前登录者直接用新密钥重签一个 cookie，避免刚改完密码就被踢下线
+        const newToken = createSessionToken((username && String(username).trim()) || 'admin');
+        res.setHeader('Set-Cookie', createSessionCookie(newToken, isSecure(req)));
         sendJson(res, 200, {
             success: true,
-            message: `账号密码已设置（用户名: ${(username && String(username).trim()) || 'admin'}），下次访问需登录`,
+            message: `账号密码已设置（用户名: ${(username && String(username).trim()) || 'admin'}），其他已登录会话已失效`,
             envUpdated: result.envUpdated
         });
     } catch (err) {

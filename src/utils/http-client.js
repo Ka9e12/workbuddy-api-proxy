@@ -75,20 +75,20 @@ const POOL_CONFIG = {
 /**
  * 给 Agent 挂上空闲连接回收。
  *
- * 'free' 事件在 socket 归还池子时触发，此时它不再被任何请求使用，
- * 挂一个 setTimeout 到期销毁即可。被复用时 Node 会先 clearTimeout，
- * 不会被误杀。
+ * 'free' 事件在 socket 归还池子时触发，此时它不再被任何请求使用。
+ * 这里只调用不带回调的 setTimeout 来设置空闲阈值，不注册任何 'timeout'
+ * 监听器：Node 原生 Agent 在创建连接时已挂了唯一的 onTimeout 处理器
+ * （socket 在 freeSockets 中时销毁），而复用连接时 Agent 会重设该阈值。
+ * 若每次 free 都传一个新的回调，setTimeout 内的 once('timeout', cb) 会
+ * 不断累积监听器（>10 触发 MaxListenersExceededWarning），且连接被复用后
+ * 传输阶段超时会触发所有累积的旧回调，把它们误杀。
  *
  * @param {import('http').Agent} agent
  */
 function attachIdleReaper(agent) {
     agent.on('free', (socket) => {
-        socket.setTimeout(POOL_CONFIG.freeSocketTimeout, () => {
-            // 只销毁仍处于空闲状态的连接：被复用的 socket 状态会变，
-            // 这里再判一次避免误杀正在传输的连接。
-            if (socket.destroyed) return;
-            socket.destroy();
-        });
+        if (socket.destroyed) return;
+        socket.setTimeout(POOL_CONFIG.freeSocketTimeout);
     });
     return agent;
 }

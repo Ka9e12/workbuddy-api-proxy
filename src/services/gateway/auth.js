@@ -6,12 +6,15 @@
  */
 
 import {createHash, timingSafeEqual} from 'crypto';
-import {existsSync, readFileSync, writeFileSync} from 'fs';
+import {existsSync, readFileSync, writeFileSync, renameSync, unlinkSync} from 'fs';
 import {join} from 'path';
 import {rsaKeyManager} from './rsa-keys.js';
 import {ApiKeyStore, apiKeyStore, maskToken, normalizeScope} from './api-key-store.js';
 import logger from '../../utils/logger.js';
 import {broadcast} from '../../utils/cluster-broadcaster.js';
+
+/** 管理密码最短长度 */
+export const MIN_ADMIN_PASSWORD_LENGTH = 8;
 
 const GATEWAY_DIR = '.gateway';
 export {ApiKeyStore, GATEWAY_DIR};
@@ -137,7 +140,20 @@ function updateEnvVar(key, value) {
         if (!found && value !== null) {
             out.push(`${key}=${value}`);
         }
-        writeFileSync(envFile, out.join('\n'), 'utf8');
+        // 先写同目录临时文件再 rename，避免写到一半留下残缺 .env
+        const tmp = `${envFile}.tmp.${process.pid}`;
+        const body = out.join('\n');
+        try {
+            writeFileSync(tmp, body, 'utf8');
+            renameSync(tmp, envFile);
+        } catch {
+            writeFileSync(envFile, body, 'utf8');
+            try {
+                unlinkSync(tmp);
+            } catch {
+                /* ignore */
+            }
+        }
         return true;
     } catch (err) {
         logger.error(`更新 .env 变量 ${key} 失败:`, err.message);
@@ -175,17 +191,25 @@ export function setAdminCredentials(username, password) {
     if (!password || !String(password).trim()) {
         return {success: false, envUpdated: false, error: '密码不能为空'};
     }
+    const passwordStr = String(password);
+    if (passwordStr.length < MIN_ADMIN_PASSWORD_LENGTH) {
+        return {
+            success: false,
+            envUpdated: false,
+            error: `密码长度至少 ${MIN_ADMIN_PASSWORD_LENGTH} 位`
+        };
+    }
     const user = (username && String(username).trim()) || 'admin';
 
     // 1. 更新内存
     adminUsername = user;
-    adminPasswordHash = createHash('sha256').update(String(password)).digest('hex');
+    adminPasswordHash = createHash('sha256').update(passwordStr).digest('hex');
     process.env.ADMIN_USERNAME = user;
-    process.env.ADMIN_PASSWORD = String(password);
+    process.env.ADMIN_PASSWORD = passwordStr;
 
     // 2. 写回 .env
     const u = updateEnvVar('ADMIN_USERNAME', user);
-    const p = updateEnvVar('ADMIN_PASSWORD', String(password));
+    const p = updateEnvVar('ADMIN_PASSWORD', passwordStr);
 
     logger.info(`管理后台已设置账号密码（用户名: ${user}），登录校验已启用`);
     return {success: true, envUpdated: u && p};

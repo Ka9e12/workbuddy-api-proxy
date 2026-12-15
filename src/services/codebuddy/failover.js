@@ -20,6 +20,19 @@ import {isUpstreamBusyCode, isWafBlockCode} from './api.js';
 /** 默认最多尝试几次（含首次）。2 = 首次失败后给一次换号机会 */
 export const DEFAULT_MAX_ATTEMPTS = 2;
 
+/** 两次换号尝试之间的最短间隔（毫秒），避免连续撞上游限流/风控 */
+export const DEFAULT_FAILOVER_DELAY_MS = 2000;
+
+/**
+ * 解析换号间隔；非法配置回退默认值。
+ * @param {number} [configured]
+ * @returns {number}
+ */
+export function resolveFailoverDelay(configured) {
+    if (Number.isFinite(configured) && configured >= 0) return Math.floor(configured);
+    return DEFAULT_FAILOVER_DELAY_MS;
+}
+
 /**
  * 该错误是否值得换一个账号重试
  *
@@ -33,11 +46,14 @@ export const DEFAULT_MAX_ATTEMPTS = 2;
  * 不值得换的：
  * - 400 请求体不合法：换谁都是同一个错
  * - 6004 / 11102 模型级不可用：是该模型的问题，换号无效
+ * - 11128（WAF）且池子里没有其它站点可换：同站点换号没用，换到别的站点才有效
  *
  * @param {Error} error
+ * @param {Object} [context]
+ * @param {boolean} [context.otherSiteAvailable] - 是否存在其它站点的可用账号
  * @returns {boolean}
  */
-export function shouldFailover(error) {
+export function shouldFailover(error, context = {}) {
     if (!error) return false;
 
     // 网络/链路层错误：http-client 抛出的 UpstreamNetworkError 全系列
@@ -49,11 +65,17 @@ export function shouldFailover(error) {
     // 模型级不可用：换号无效（换模型才有用）
     if (code === 6004 || code === '6004' || code === 11102 || code === '11102') return false;
 
-    // 渠道级问题：同站点换号无效，但调用方会优先挑别的站点，所以仍允许换一次
-    if (isUpstreamBusyCode(code) || isWafBlockCode(code)) return true;
+    // 渠道级排队：同站点换号无效，但调用方会优先挑别的站点
+    if (isUpstreamBusyCode(code)) return true;
+
+    // WAF 拦截：只有池子里存在其它站点的可用号时才值得换
+    if (isWafBlockCode(code)) return context?.otherSiteAvailable !== false;
 
     // 请求体不合法：不是账号的问题
     if (status === 400) return false;
+
+    // 401：本号会话/令牌失效，换号直接有效（是否计死由 refresh 求证归因）
+    if (status === 401) return true;
 
     // 账号级问题：换号直接有效
     if (status === 429 || status === 402 || status === 404) return true;

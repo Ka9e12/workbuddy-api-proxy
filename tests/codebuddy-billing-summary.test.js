@@ -381,3 +381,57 @@ test('月初与月末边界：10-01 00:00 属于本月，09-30 不属于', () =>
     assert.equal(summary.capacity, 100);
     assert.equal(summary.packages, 1);
 });
+
+test('本月归属按刷新日（CycleStartTime）而不是领取日（CreateTime）', () => {
+    // 体验版订阅：5 月领取，但周期已刷新到 10-01 ~ 10-31；本月已花应算进 10 月账本
+    const summary = summarizePackages(
+        [
+            {
+                CreateTime: String(new Date(2026, 4, 15, 10, 0, 0).getTime()),
+                CycleStartTime: '2026-10-01 00:00:00',
+                CycleEndTime: '2026-10-31 23:59:59',
+                CycleCapacitySize: '100',
+                CycleCapacityRemain: '60',
+                CycleCapacityUsed: '40',
+                PackageName: '体验版'
+            }
+        ],
+        NOW
+    );
+    assert.equal(summary.month, '2026-10');
+    assert.equal(summary.capacity, 100);
+    assert.equal(summary.remaining, 60);
+    assert.equal(summary.used, 40);
+    assert.equal(summary.packages, 1);
+});
+
+test('签到/裂变包按各自领取时刻（CycleStartTime）归属，跨月的包不进本月', () => {
+    const summary = summarizePackages(
+        [
+            {
+                CreateTime: String(prevMonth(28).getTime()),
+                CycleStartTime: '2026-09-28 12:00:00',
+                CycleEndTime: '2026-10-28 12:00:00',
+                CycleCapacitySize: '100',
+                CycleCapacityRemain: '100',
+                CycleCapacityUsed: '0',
+                PackageName: '上月末签到包'
+            },
+            {
+                CreateTime: String(inMonth(2).getTime()),
+                CycleStartTime: '2026-10-02 12:00:00',
+                CycleEndTime: '2026-11-02 12:00:00',
+                CycleCapacitySize: '100',
+                CycleCapacityRemain: '80',
+                CycleCapacityUsed: '20',
+                PackageName: '本月签到包'
+            }
+        ],
+        NOW
+    );
+    assert.equal(summary.capacity, 100);
+    assert.equal(summary.used, 20);
+    assert.equal(summary.remaining, 80);
+    // 但余额仍算可用（上月那个包还没到期）
+    assert.equal(summary.available, 180);
+});

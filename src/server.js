@@ -27,6 +27,7 @@ import {
     requireGatewayAuth
 } from './services/gateway/admin-auth.js';
 import {isGatewayAuthEnabled, resolveGatewayKey, reloadGatewayApiKeys, isAdminAuthEnabled, reloadAdminCredentials, reloadAdminCredentialsFromSync} from './services/gateway/auth.js';
+import {reloadSessionEpoch} from './services/gateway/session.js';
 import {copilotState} from './services/copilot/state.js';
 import {copilotStore} from './services/copilot/copilot-store.js';
 import {isAuthenticated} from './services/copilot/auth.js';
@@ -173,6 +174,8 @@ function handleBroadcastEvent(data) {
             break;
         case 'admin-credentials-set':
             reloadAdminCredentialsFromSync(data.username, data.passwordHash);
+            // 改密的 worker 已轮换吊销纪元；本 worker 同步重读，使旧 token 一并失效
+            reloadSessionEpoch();
             break;
 
         // Copilot
@@ -217,11 +220,9 @@ function handleBroadcastEvent(data) {
             break;
         case 'stats-reset':
             if (data.service === 'copilot') copilotStore.resetCustomStats();
-            else if (data.service === 'codebuddy') credentialStore.resetCustomStats();
             else if (data.service === 'relay') relayStore.resetCustomStats();
             else {
                 copilotStore.resetCustomStats();
-                credentialStore.resetCustomStats();
                 relayStore.resetCustomStats();
             }
             break;

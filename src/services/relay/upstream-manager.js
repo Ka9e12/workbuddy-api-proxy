@@ -5,7 +5,7 @@
  * @module services/relay/upstream-manager
  */
 
-import {readFileSync, writeFileSync, existsSync, mkdirSync} from 'fs';
+import {readFileSync, existsSync, mkdirSync} from 'fs';
 import {join} from 'path';
 import {
     isWSUpstream,
@@ -17,6 +17,7 @@ import {
 import logger from '../../utils/logger.js';
 import {formatDuration} from '../../utils/helpers.js';
 import {broadcast} from '../../utils/cluster-broadcaster.js';
+import {writeJsonAtomic} from '../../utils/atomic-store.js';
 
 const UPSTREAMS_FILE = 'upstreams.json';
 const SETTINGS_FILE = 'settings.json';
@@ -58,7 +59,7 @@ export class UpstreamManager {
     _saveUpstreams() {
         try {
             if (!existsSync(this.tenantDir)) mkdirSync(this.tenantDir, {recursive: true});
-            writeFileSync(this.upstreamsPath, JSON.stringify(this.upstreams, null, 2), 'utf8');
+            writeJsonAtomic(this.upstreamsPath, this.upstreams, {spaces: 2, backup: true});
         } catch (error) {
             logger.error(`Relay: 保存上游配置失败: ${error.message}`);
         }
@@ -80,9 +81,7 @@ export class UpstreamManager {
     _saveSettings() {
         try {
             if (!existsSync(this.tenantDir)) mkdirSync(this.tenantDir, {recursive: true});
-            writeFileSync(this.settingsPath, JSON.stringify({
-                activeIndex: this._activeIndex
-            }, null, 2), 'utf8');
+            writeJsonAtomic(this.settingsPath, {activeIndex: this._activeIndex}, {spaces: 2, backup: true});
         } catch (error) {
             logger.error(`Relay: 保存设置失败: ${error.message}`);
         }

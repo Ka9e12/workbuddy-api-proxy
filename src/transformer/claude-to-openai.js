@@ -42,6 +42,7 @@ class ClaudeStreamState {
 
         this.messageStarted = false;
         this.messageEnded = false;
+        this.errorEmitted = false;
 
         this.finalStopReason = 'end_turn'; // 默认结束原因
 
@@ -241,6 +242,16 @@ class ClaudeStreamState {
 
     /* ---------- Error ---------- */
 
+    emitError(message, errorType = 'api_error') {
+        if (this.errorEmitted || this.messageEnded) return;
+        this.errorEmitted = true;
+
+        this.writer.write('error', {
+            type: 'error',
+            error: {type: errorType, message}
+        });
+    }
+
     emitErrorText(message) {
         if (this.messageEnded) return;
 
@@ -416,10 +427,7 @@ export class ClaudeToOpenAITransformer {
         responseBody.on('error', (err) => {
             logger.error('Stream error:', err);
 
-            state.emitErrorText('模型请求异常，请稍后重试。\n' + (err?.message || ''));
-
-            state.finalStopReason = 'error';
-            state.endMessage('error');
+            state.emitError('模型请求异常，请稍后重试。\n' + (err?.message || ''));
             res.end();
         });
     }

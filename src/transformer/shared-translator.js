@@ -592,7 +592,8 @@ export function openAIToAnthropic(openAIResponse) {
  *
  * @param {http.ServerResponse} res - 客户端响应
  * @param {ReadableStream} responseBody - 上游流
- * @param {Function} onUsage - usage 统计回调 (inputTokens, outputTokens, cacheHitTokens, credit, model)
+ * @param {Function} onUsage - usage 统计回调 (inputTokens, outputTokens, cacheHitTokens, credit, model, quota)
+ *   quota 为上游 usage.quota 原样对象（可能为空），解析交给调用方
  * @param {Object} [hooks] - 可选终态回调（不传时行为与既有完全一致）
  * @param {Function} [hooks.onStreamEnd] - 流正常结束，入参 {receivedAnyDelta, sawUpstreamErrorFrame}
  * @param {Function} [hooks.onStreamError] - 流错误中断，入参 (err, {receivedAnyDelta, sawUpstreamErrorFrame})
@@ -606,6 +607,7 @@ export function rewriteOpenAIStream(res, responseBody, onUsage, hooks = {}) {
     let streamCacheHitTokens = 0;
     let streamCredit = 0;
     let streamModel = '';
+    let streamQuota = null;
     let sawUpstreamErrorFrame = false;
     let receivedAnyDelta = false;
     let upstreamErrorFrame = null;
@@ -673,6 +675,7 @@ export function rewriteOpenAIStream(res, responseBody, onUsage, hooks = {}) {
                 streamCacheHitTokens =
                     data.usage.prompt_cache_hit_tokens || data.usage.prompt_tokens_details?.cached_tokens || 0;
                 streamCredit = data.usage.credit || 0;
+                if (data.usage.quota && typeof data.usage.quota === 'object') streamQuota = data.usage.quota;
             }
             if (data.model) streamModel = data.model;
 
@@ -718,7 +721,7 @@ export function rewriteOpenAIStream(res, responseBody, onUsage, hooks = {}) {
             res.write(lineBuffer + '\n');
         }
         if (onUsage) {
-            onUsage(streamInputTokens, streamOutputTokens, streamCacheHitTokens, streamCredit, streamModel);
+            onUsage(streamInputTokens, streamOutputTokens, streamCacheHitTokens, streamCredit, streamModel, streamQuota);
         }
         res.end();
         if (hooks.onStreamEnd) hooks.onStreamEnd({receivedAnyDelta, sawUpstreamErrorFrame, errorFrame: upstreamErrorFrame});

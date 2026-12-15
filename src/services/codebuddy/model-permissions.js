@@ -18,6 +18,7 @@ import {existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSy
 import {join} from 'path';
 import logger from '../../utils/logger.js';
 import {CODEBUDDY_CREDS_DIR} from './config.js';
+import {extractResetAt} from './reset-time.js';
 
 const PERMISSIONS_FILE = 'model-permissions.json';
 
@@ -72,13 +73,22 @@ export function classifyModelPermission(error) {
     }
     if (QUOTA_CODES.has(code)) {
         // 上游 message 里常带重置时刻（如「将在 2026-10-22 20:05:02 UTC+8 重置」），
-        // 原样透出来比笼统说「额度用完」有用。
-        // 时间部分可能带时区后缀（UTC+8 / GMT+8），所以用非贪婪匹配到「重置」为止。
+        // 原样透出来比笼统说「额度用完」有用。国际站是英文写法（reset at ...），
+        // 统一交给 extractResetAt，中英文两种文案都能解析。
+        const resetAt = extractResetAt(message);
         const reset = message.match(/将在\s*(.+?)\s*重置/);
-        const reason = reset
-            ? `今日额度已用完，${reset[1]} 重置`
-            : '今日额度已用完，稍后会自动恢复';
-        return {kind: 'quota', code, reason};
+        let reason;
+        if (reset) {
+            reason = `今日额度已用完，${reset[1]} 重置`;
+        } else if (resetAt) {
+            // 统一用本地时间（精确到分钟）展示，避免 ISO UTC 串对国内用户不直观
+            const d = new Date(resetAt);
+            const local = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+            reason = `今日额度已用完，${local} 重置`;
+        } else {
+            reason = '今日额度已用完，稍后会自动恢复';
+        }
+        return {kind: 'quota', code, reason, resetAt};
     }
     if (MISSING_CODES.has(code)) {
         return {kind: 'missing', code, reason: '上游没有这个模型（可能是配置变更）'};
@@ -171,6 +181,7 @@ export class ModelPermissionStore {
             kind: verdict.kind,
             code: verdict.code,
             reason: verdict.reason,
+            resetAt: verdict.resetAt || 0,
             email,
             baseUrl
         });
@@ -188,17 +199,19 @@ export class ModelPermissionStore {
      * @param {'forbidden'|'quota'|'missing'} params.kind
      * @param {number|string|null} [params.code]
      * @param {string} [params.reason]
+     * @param {number} [params.resetAt] - 上游明确的重置时刻（毫秒），quota 类记录据此对齐过期时间
      * @param {string} [params.email]
      * @param {string} [params.baseUrl]
      * @returns {boolean}
      */
-    recordVerdict({account, model, kind, code = null, reason = '', email = '', baseUrl = ''}) {
+    recordVerdict({account, model, kind, code = null, reason = '', resetAt = 0, email = '', baseUrl = ''}) {
         if (!account || !model || !kind) return false;
 
         // 先重读磁盘再改：多 worker / 外部写入时，内存快照可能已过期，
         // 直接写回去会把别人刚记的其它模型覆盖掉。
         this.reload();
         const now = Date.now();
+        const alignedReset = kind === 'quota' && Number(resetAt) > now ? Number(resetAt) : 0;
         const ttl =
             kind === 'quota' ? QUOTA_TTL_MS : kind === 'missing' ? MISSING_TTL_MS : FORBIDDEN_TTL_MS;
 
@@ -208,7 +221,10 @@ export class ModelPermissionStore {
             code,
             reason,
             at: now,
-            expiresAt: now + ttl,
+            // 上游给了明确重置时刻就以它为准：30 分钟 TTL 会早于真实恢复时间把模型放回列表，
+            // 让客户端反复撞同一个 6004；没给时刻才退回保守的 30 分钟。
+            expiresAt: alignedReset || now + ttl,
+            ...(alignedReset ? {resetAt: alignedReset} : {}),
             email,
             baseUrl
         });
@@ -264,7 +280,7 @@ export class ModelPermissionStore {
             this.save();
             return {blocked: false};
         }
-        return {blocked: true, reason: rec.reason, kind: rec.kind};
+        return {blocked: true, reason: rec.reason, kind: rec.kind, resetAt: rec.resetAt || 0};
     }
 
     /**
