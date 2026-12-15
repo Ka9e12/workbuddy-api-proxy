@@ -564,6 +564,10 @@
             .flash-quota.sg-quota .flash-quota-title strong {
                 color: #0e7490;
             }
+            /* 国内站 flash 汇总卡用蓝色系，与国际站区分 */
+            .flash-quota.cn-quota .flash-quota-title strong {
+                color: #1d4ed8;
+            }
             .flash-quota-meta {
                 font-size: 0.72rem;
                 color: #6b7280;
@@ -832,6 +836,10 @@
             let lastIntlModelSeries = null;
             /** 国际站所有账号当前可用积分合计（来自 billing/status），供 flash-sg 月预估换算 tokens */
             let intlCreditSummary = null;
+            /** 国内站按模型的日序列（v4.1-flash 月预估用） */
+            let lastCnModelSeries = null;
+            /** 国内站所有账号当前可用积分合计（来自 billing/status），供国内站 flash 月预估换算 tokens */
+            let cnCreditSummary = null;
 
             function showToast(message, type = 'success') {
                 const toast = document.getElementById('toast');
@@ -944,11 +952,49 @@
                 const realmSeries = {cn: {calls: [], input: [], output: [], cache: [], credit: []}, intl: {calls: [], input: [], output: [], cache: [], credit: []}};
                 // 国际站按模型拆账：v4.1-flash 有约 5000 万 token 的上限，sg 正常展示
                 const intlModelSeries = {};
+                // 国内站按模型拆账：v4.1-flash 国内站消耗积分，用来做月预估
+                const cnModelSeries = {};
                 let unknownCalls = 0;
                 let unknownInput = 0;
                 let unknownOutput = 0;
                 let unknownCache = 0;
                 let unknownCredit = 0;
+
+                // 把某天的模型桶写进序列：先为已见过的模型补齐到当天（缺的补 0），再写入当天数据，
+                // 这样新模型首次出现时前面的日期也有对应长度的 0，不会错位
+                const appendModelSeries = (series, models, dateCount) => {
+                    for (const [modelName, ms] of Object.entries(series)) {
+                        while (ms.input.length < dateCount - 1) {
+                            ms.input.push(0);
+                            ms.output.push(0);
+                            ms.cache.push(0);
+                            ms.credit.push(0);
+                        }
+                    }
+                    for (const [modelName, mb] of Object.entries(models || {})) {
+                        if (!mb || typeof mb !== 'object') continue;
+                        if (!series[modelName]) {
+                            series[modelName] = {
+                                input: new Array(dateCount - 1).fill(0),
+                                output: new Array(dateCount - 1).fill(0),
+                                cache: new Array(dateCount - 1).fill(0),
+                                credit: new Array(dateCount - 1).fill(0)
+                            };
+                        }
+                        series[modelName].input.push(mb.input_tokens || 0);
+                        series[modelName].output.push(mb.output_tokens || 0);
+                        series[modelName].cache.push(mb.cache_hit_tokens || 0);
+                        series[modelName].credit.push(mb.credit || 0);
+                    }
+                    for (const ms of Object.values(series)) {
+                        if (ms.input.length < dateCount) {
+                            ms.input.push(0);
+                            ms.output.push(0);
+                            ms.cache.push(0);
+                            ms.credit.push(0);
+                        }
+                    }
+                };
 
                 for (let d = 1; d <= daysInMonth; d++) {
                     const dayKey = String(d).padStart(2, '0');
@@ -970,39 +1016,9 @@
                         realmSeries[realm].credit.push(b.credit || 0);
                     }
                     const intlModels = byRealm.intl?.by_model || {};
-                    // 先为已见过的模型补齐到当天（缺的补 0），再写入当天数据，
-                    // 这样新模型首次出现时前面的日期也有对应长度的 0，不会错位
-                    for (const [modelName, ms] of Object.entries(intlModelSeries)) {
-                        while (ms.input.length < dates.length - 1) {
-                            ms.input.push(0);
-                            ms.output.push(0);
-                            ms.cache.push(0);
-                            ms.credit.push(0);
-                        }
-                    }
-                    for (const [modelName, mb] of Object.entries(intlModels)) {
-                        if (!mb || typeof mb !== 'object') continue;
-                        if (!intlModelSeries[modelName]) {
-                            intlModelSeries[modelName] = {
-                                input: new Array(dates.length - 1).fill(0),
-                                output: new Array(dates.length - 1).fill(0),
-                                cache: new Array(dates.length - 1).fill(0),
-                                credit: new Array(dates.length - 1).fill(0)
-                            };
-                        }
-                        intlModelSeries[modelName].input.push(mb.input_tokens || 0);
-                        intlModelSeries[modelName].output.push(mb.output_tokens || 0);
-                        intlModelSeries[modelName].cache.push(mb.cache_hit_tokens || 0);
-                        intlModelSeries[modelName].credit.push(mb.credit || 0);
-                    }
-                    for (const [modelName, ms] of Object.entries(intlModelSeries)) {
-                        if (ms.input.length < dates.length) {
-                            ms.input.push(0);
-                            ms.output.push(0);
-                            ms.cache.push(0);
-                            ms.credit.push(0);
-                        }
-                    }
+                    const cnModels = byRealm.cn?.by_model || {};
+                    appendModelSeries(intlModelSeries, intlModels, dates.length);
+                    appendModelSeries(cnModelSeries, cnModels, dates.length);
                     // 当日总数里没有被 by_realm 覆盖的部分（老数据整天没有 by_realm）归未知
                     const knownCalls = (byRealm.cn?.api_calls || 0) + (byRealm.intl?.api_calls || 0);
                     const knownInput = (byRealm.cn?.input_tokens || 0) + (byRealm.intl?.input_tokens || 0);
@@ -1054,7 +1070,9 @@
                 }
 
                 lastIntlModelSeries = intlModelSeries;
+                lastCnModelSeries = cnModelSeries;
                 renderIntlFlashQuota(intlModelSeries, monthKey);
+                renderCnFlashQuota(cnModelSeries, monthKey);
                 // 柱状图 - Tokens（左右两栏：左国际站、右国内站，各站内再分命中/未命中/输出）
                 renderRealmTokensChart({
                     elId: 'intlTokensChart',
@@ -1088,6 +1106,12 @@
              * 有本月实测样本时优先用实测值，月初样本不足时才回退到这里。
              */
             const FLASH_SG_FALLBACK_CREDITS_PER_MTOKEN = 2.815;
+            /**
+             * 国内站 flash 单位 token 积分成本的回退值（积分 / 百万 tokens）。
+             * 取自 2026-12 国内站实测：1997.57 credits / 144,502,087 tokens ≈ 13.82 credits/百万 tokens。
+             * 有本月实测样本时优先用实测值，月初样本不足时才回退到这里。
+             */
+            const FLASH_CN_FALLBACK_CREDITS_PER_MTOKEN = 13.82;
 
             function sumModelTokens(modelData, field) {
                 if (!modelData || !Array.isArray(modelData[field])) return 0;
@@ -1225,6 +1249,65 @@
                 host.innerHTML = html;
             }
 
+            /**
+             * 国内站 v4.1-flash 的月预估卡片：与国际站 flash-sg 同口径。
+             * 国内站 flash 按积分计费，用「国内站所有账号当前可用积分合计 ÷ 单位 token 积分成本」
+             * 推算本月还能支撑多少 tokens；已用 token 取本月该模型累计（输入 + 输出）。
+             * 单位成本优先用本月实测样本（credit / tokens），样本太小（< 100 万 tokens）时回退固定系数。
+             */
+            function renderCnFlashQuota(cnModelSeries, monthKey) {
+                const host = document.getElementById('cnFlashQuota');
+                if (!host) return;
+                const flash = cnModelSeries ? cnModelSeries[FLASH_MODEL_NAME] : null;
+                const input = sumModelTokens(flash, 'input');
+                const output = sumModelTokens(flash, 'output');
+                const credit = sumModelTokens(flash, 'credit');
+                const tokens = input + output;
+
+                let creditsPerToken;
+                let basisText;
+                if (credit > 0 && tokens >= 1000000) {
+                    creditsPerToken = credit / tokens;
+                    basisText = '按本月实测 ' + (creditsPerToken * 1000000).toFixed(2) + ' 积分/百万 tokens 换算';
+                } else {
+                    creditsPerToken = FLASH_CN_FALLBACK_CREDITS_PER_MTOKEN / 1000000;
+                    basisText = '按默认约 ' + FLASH_CN_FALLBACK_CREDITS_PER_MTOKEN.toFixed(2) + ' 积分/百万 tokens 估算';
+                }
+                const availableCredits = cnCreditSummary && Number.isFinite(cnCreditSummary.available)
+                    ? cnCreditSummary.available
+                    : null;
+                // 本月预算 = 当前可用 + 本月已消耗的 flash 积分，这样「已用 + 剩余」正好拼成上限
+                const totalCredits = availableCredits !== null ? availableCredits + credit : null;
+                const hasEstimate = totalCredits !== null && totalCredits > 0 && creditsPerToken > 0;
+                const limitTokens = hasEstimate ? totalCredits / creditsPerToken : 0;
+                const ratio = hasEstimate && limitTokens > 0
+                    ? Math.max(0, Math.min(1, tokens / limitTokens))
+                    : 0;
+                const pct = (ratio * 100).toFixed(1);
+                const remainPct = (100 - ratio * 100).toFixed(1);
+                const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? '#f59e0b' : '#0ea5e9';
+                const metaLeft = hasEstimate
+                    ? '国内站 ' + (cnCreditSummary.accountCount || 0) + ' 个账号可用 ' +
+                      availableCredits.toLocaleString('zh-CN', {maximumFractionDigits: 2}) + ' 积分 · ' + basisText
+                    : '暂无国内站积分余额，无法估算上限';
+                const html =
+                    '<div class="flash-quota cn-quota" style="margin-bottom:8px;">' +
+                    '<div class="flash-quota-title"><strong>All · ' + FLASH_MODEL_NAME + '</strong><span>已用 ' + pct + '% · 剩余 ' + remainPct + '%</span></div>' +
+                    '<div class="quota-track"><div class="quota-fill" style="width:' + pct + '%;background:' + color + ';"></div></div>' +
+                    '<div class="flash-quota-meta"><span>' + metaLeft + '</span><span>' +
+                    (hasEstimate
+                        ? '本月预估上限约 ' + formatStat(limitTokens) + ' tokens（本地估算）'
+                        : '等待首次使用（本地估算）') +
+                    '</span></div>' +
+                    (tokens > 0
+                        ? '<div class="flash-quota-meta"><span>' + FLASH_MODEL_NAME + ' 本月：' + formatStat(tokens) +
+                          ' tokens（输入 ' + formatStat(input) + ' + 输出 ' + formatStat(output) + '），消耗 ' +
+                          credit.toFixed(2) + ' 积分</span></div>'
+                        : '') +
+                    '</div>';
+                host.innerHTML = html;
+            }
+
             function renderRealmTokensChart({elId, title, monthKey, dates, realmSeries, realm, label, colors, modelSeries}) {
                 const el = document.getElementById(elId);
                 if (!el) return;
@@ -1298,6 +1381,9 @@
                         quotaWindowsState = data.quotaWindows || null;
                         if (lastIntlModelSeries) {
                             renderIntlFlashQuota(lastIntlModelSeries, currentMonth || getCurrentMonth());
+                        }
+                        if (lastCnModelSeries) {
+                            renderCnFlashQuota(lastCnModelSeries, currentMonth || getCurrentMonth());
                         }
                     } catch {}
                 }, 30000);
@@ -1438,6 +1524,7 @@
                         </div>
                         <div class="realm-column">
                             ${renderRealmStatsBlock('cn', '国内站', 'copilot.tencent.com')}
+                            <div id="cnFlashQuota"></div>
                             <div id="cnTokensChart" class="chart-container"></div>
                         </div>
                     </div>
@@ -1623,6 +1710,7 @@
                         };
                     }
                     if (lastIntlModelSeries) renderIntlFlashQuota(lastIntlModelSeries, currentMonth || getCurrentMonth());
+                    if (lastCnModelSeries) renderCnFlashQuota(lastCnModelSeries, currentMonth || getCurrentMonth());
                     list.innerHTML =
                         '<ul class="credential-list">' +
                         data.credentials
@@ -2139,6 +2227,12 @@
                             renderIntlFlashQuota(lastIntlModelSeries, currentMonth || getCurrentMonth());
                         }
                     }
+                    if (cnCreditSummary) {
+                        cnCreditSummary = null;
+                        if (lastCnModelSeries) {
+                            renderCnFlashQuota(lastCnModelSeries, currentMonth || getCurrentMonth());
+                        }
+                    }
                     return;
                 }
 
@@ -2169,6 +2263,18 @@
                 // 积分余额变化会影响 flash-sg 的月预估上限，有数据后重绘统计区
                 if (prevIntlAvailable !== intlAvailable && lastIntlModelSeries) {
                     renderIntlFlashQuota(lastIntlModelSeries, currentMonth || getCurrentMonth());
+                }
+                // 国内站所有账号的当前可用积分合计，供国内站 flash 的月预估换算 tokens
+                const cnAvailable = accounts
+                    .filter((a) => (a.realm || 'cn') === 'cn')
+                    .reduce((s, a) => s + Number(a.available || 0), 0);
+                const prevCnAvailable = cnCreditSummary ? cnCreditSummary.available : null;
+                cnCreditSummary = {
+                    available: cnAvailable,
+                    accountCount: accounts.filter((a) => (a.realm || 'cn') === 'cn').length
+                };
+                if (prevCnAvailable !== cnAvailable && lastCnModelSeries) {
+                    renderCnFlashQuota(lastCnModelSeries, currentMonth || getCurrentMonth());
                 }
 
                 /** 某一站点的总览块；该站点没有账号时返回空串 */
