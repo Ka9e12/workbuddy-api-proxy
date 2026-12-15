@@ -119,7 +119,7 @@ async function startProbeUpstream(behavior) {
                         id: 'p',
                         model,
                         choices: [{index: 0, delta: {}, finish_reason: 'length'}],
-                        usage: {prompt_tokens: 1, completion_tokens: 1, credit: 0.01}
+                        usage: {prompt_tokens: 1, completion_tokens: 1, credit: 0.01, ...(action.quota ? {quota: action.quota} : {})}
                     })}\n\n`
                 );
                 res.write('data: [DONE]\n\n');
@@ -432,6 +432,46 @@ test('批量探测：非数组/含非法项时过滤掉', async () => {
         });
         assert.equal(results.length, 1);
         assert.equal(results[0].model, 'ok-model');
+    } finally {
+        upstream.server.close();
+    }
+});
+
+test('探测响应带 usage.quota 时解析成权威额度窗口，回给调用方', async () => {
+    const resetAtSec = Math.floor(Date.now() / 1000) + 6 * 3600;
+    const upstream = await startProbeUpstream(() => ({
+        kind: 'ok',
+        quota: {
+            model: 'deepseek-v4.1-flash',
+            percent: 42,
+            reset_at: resetAtSec,
+            shared_models: ['deepseek-v4.1-flash-sg']
+        }
+    }));
+    try {
+        const result = await probeOneModel(credentialFor(upstream.baseUrl), 'deepseek-v4.1-flash', {
+            connectTimeoutMs: 3000,
+            idleTimeoutMs: 3000
+        });
+        assert.equal(result.status, PROBE_STATUS.OK);
+        assert.ok(result.quota, '应该解析出 quota');
+        assert.equal(result.quota.model, 'deepseek-v4.1-flash');
+        assert.equal(result.quota.percent, 42);
+        assert.equal(result.quota.resetAt, resetAtSec * 1000);
+        assert.deepEqual(result.quota.sharedModels, ['deepseek-v4.1-flash-sg']);
+    } finally {
+        upstream.server.close();
+    }
+});
+
+test('探测响应没有 usage.quota 时 quota 为 null，不报错', async () => {
+    const upstream = await startProbeUpstream(() => ({kind: 'ok'}));
+    try {
+        const result = await probeOneModel(credentialFor(upstream.baseUrl), 'glm-5.3', {
+            connectTimeoutMs: 3000,
+            idleTimeoutMs: 3000
+        });
+        assert.equal(result.quota, null);
     } finally {
         upstream.server.close();
     }

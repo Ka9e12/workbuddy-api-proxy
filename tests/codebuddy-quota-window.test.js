@@ -77,3 +77,95 @@ test('credentialStore.noteQuotaWindow: 同键后者更新胜出并持久化，�
         rmSync(dir, {recursive: true, force: true});
     }
 });
+
+test('quota-windows v1 落盘数据迁移：模型键归入 default 账号，不把模型名当账号', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wbp-quota-v1-'));
+    const prev = process.cwd();
+    process.chdir(dir);
+    try {
+        const {writeFileSync, mkdirSync} = await import('fs');
+        mkdirSync(join(dir, '.codebuddy'), {recursive: true});
+        const t0 = 1700000000000;
+        const resetAt = t0 + 3600000;
+        writeFileSync(
+            join(dir, '.codebuddy', 'quota-windows.json'),
+            JSON.stringify({
+                version: 1,
+                windows: {
+                    intl: {
+                        'deepseek-v4.1-flash': {
+                            model: 'deepseek-v4.1-flash',
+                            percent: 40,
+                            resetAt,
+                            updatedAt: t0,
+                            sharedModels: []
+                        }
+                    }
+                }
+            })
+        );
+        const mod = await import(
+            '../src/services/codebuddy/credential-store.js?quota-v1-test=' + Date.now() + Math.random()
+        );
+        const win = mod.credentialStore.getQuotaWindows(t0 + 1000);
+        // 不再把模型名当成账号键
+        assert.equal(win.intl.byAccount['deepseek-v4.1-flash'], undefined);
+        // 迁到 default 账号下，上游百分比仍可用
+        assert.equal(win.intl.byAccount.default['deepseek-v4.1-flash'].percent, 40);
+        assert.equal(win.intl.byAccount.default['deepseek-v4.1-flash'].resetAt, resetAt);
+    } finally {
+        process.chdir(prev);
+        rmSync(dir, {recursive: true, force: true});
+    }
+});
+
+test('quota-windows v1 落盘数据在 flush 合并时也按 v2 归一，不写出混合结构', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wbp-quota-v1-flush-'));
+    const prev = process.cwd();
+    process.chdir(dir);
+    try {
+        const {writeFileSync, readFileSync, mkdirSync} = await import('fs');
+        mkdirSync(join(dir, '.codebuddy'), {recursive: true});
+        const t0 = 1700000000000;
+        const resetAt = t0 + 3600000;
+        writeFileSync(
+            join(dir, '.codebuddy', 'quota-windows.json'),
+            JSON.stringify({
+                version: 1,
+                windows: {
+                    intl: {
+                        'deepseek-v4.1-flash': {
+                            model: 'deepseek-v4.1-flash',
+                            percent: 40,
+                            resetAt,
+                            updatedAt: t0,
+                            sharedModels: []
+                        }
+                    }
+                }
+            })
+        );
+        const mod = await import(
+            '../src/services/codebuddy/credential-store.js?quota-v1-flush-test=' + Date.now() + Math.random()
+        );
+        const store = mod.credentialStore;
+        // 新账号上报触发 flush
+        store.noteQuotaWindow({
+            realm: 'intl',
+            model: 'deepseek-v4.1-flash',
+            percent: 70,
+            resetAt,
+            account: 'acc-a.json',
+            now: t0 + 2000
+        });
+        store._flushQuotaWindows(t0 + 3000);
+        const disk = JSON.parse(readFileSync(join(dir, '.codebuddy', 'quota-windows.json'), 'utf8'));
+        assert.equal(disk.version, 2);
+        assert.equal(disk.windows.intl['deepseek-v4.1-flash'], undefined);
+        assert.equal(disk.windows.intl.default['deepseek-v4.1-flash'].percent, 40);
+        assert.equal(disk.windows.intl['acc-a.json']['deepseek-v4.1-flash'].percent, 70);
+    } finally {
+        process.chdir(prev);
+        rmSync(dir, {recursive: true, force: true});
+    }
+});

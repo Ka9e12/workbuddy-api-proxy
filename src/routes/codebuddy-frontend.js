@@ -14,7 +14,7 @@ import logger from '../utils/logger.js';
 import {credentialStore} from '../services/codebuddy/credential-store.js';
 import {queryAllBillingStatus, performCheckin, checkinAllDomestic, getStartupCheckinConfig, setStartupCheckinConfig, getScheduleState} from '../services/codebuddy/billing.js';
 import {queryGrowthOverview, runGrowthDaily, getGrowthCredentials} from '../services/codebuddy/growth.js';
-import {getModelPricing, pickCredentialPerRealm, getModels} from '../services/codebuddy/api.js';
+import {getModelPricing, pickCredentialPerRealm, getModels, realmKeyOf} from '../services/codebuddy/api.js';
 import {probeAccountModels} from '../services/codebuddy/model-probe.js';
 import {modelPermissionStore, isUnavailableKind} from '../services/codebuddy/model-permissions.js';
 import {mapCodebuddyModelName} from '../services/codebuddy/model-scope.js';
@@ -493,6 +493,23 @@ async function handleTestCredentialModels(req, res) {
             models,
             concurrency,
             onResult: (result, done, total) => {
+                // 探测响应里若带了上游 usage.quota，顺手记成该账号的权威额度窗口：
+                // 从未被调度到的账号（如优先级靠后的国际站号）也能在面板上看到上游百分比，
+                // 不必一直退回本地 5000 万 token 估算。只写额度展示数据，不碰冷却/失败计数。
+                if (result.quota) {
+                    try {
+                        credentialStore.noteQuotaWindow({
+                            realm: realmKeyOf(credential),
+                            model: result.quota.model || result.model,
+                            percent: result.quota.percent,
+                            resetAt: result.quota.resetAt,
+                            sharedModels: result.quota.sharedModels,
+                            account
+                        });
+                    } catch (err) {
+                        logger.debug(`记录探测额度窗口失败: ${err.message}`);
+                    }
+                }
                 // 探测结果直接进权限缓存：测出来不可用的模型，以后 /v1/models 就不再返回，
                 // 这样客户端（CC Switch 等）拉到的就是「你的账号真能调」的模型。
                 try {

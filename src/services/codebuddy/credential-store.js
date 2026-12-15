@@ -628,13 +628,42 @@ class CredentialStore {
 
     // ==================== Upstream quota windows ====================
 
+    /**
+     * 把 quota-windows.json 的落盘结构归一成 v2 的 realm -> account -> model。
+     *
+     * v1 的 windows[realm] 直接是 model -> window（没有账号这一层），按 v2 的
+     * realm -> account -> model 读会把模型名当成账号名，前端按凭证文件名查不到
+     * 上游权威额度、只能退回本地估算。迁移时把这类窗口归到 default 账号，等该账号
+     * 下次上报时再落到真实账号键下。
+     *
+     * @param {Object} data 落盘 JSON
+     * @returns {Object} realm -> account -> model -> window
+     */
+    static _normalizeQuotaWindows(data) {
+        if (!data || typeof data !== 'object' || !data.windows || typeof data.windows !== 'object') return {};
+        if (Number(data.version) >= 2) return data.windows;
+        const migrated = {};
+        for (const [realmKey, bucket] of Object.entries(data.windows)) {
+            if (!bucket || typeof bucket !== 'object') continue;
+            migrated[realmKey] = {};
+            for (const [key, win] of Object.entries(bucket)) {
+                if (!win || typeof win !== 'object') continue;
+                if (win.model && Number.isFinite(Number(win.percent))) {
+                    migrated[realmKey][DEFAULT_FLASH_ACCOUNT] = migrated[realmKey][DEFAULT_FLASH_ACCOUNT] || {};
+                    migrated[realmKey][DEFAULT_FLASH_ACCOUNT][win.model] = win;
+                } else {
+                    migrated[realmKey][key] = win;
+                }
+            }
+        }
+        return migrated;
+    }
+
     _loadQuotaWindows() {
         if (!existsSync(this.quotaWindowsFile)) return;
         try {
             const data = JSON.parse(readFileSync(this.quotaWindowsFile, 'utf8'));
-            if (data && typeof data === 'object' && data.windows && typeof data.windows === 'object') {
-                this._quotaWindows = data.windows;
-            }
+            this._quotaWindows = CredentialStore._normalizeQuotaWindows(data);
         } catch {}
     }
 
@@ -690,7 +719,7 @@ class CredentialStore {
             if (existsSync(this.quotaWindowsFile)) {
                 try {
                     const disk = JSON.parse(readFileSync(this.quotaWindowsFile, 'utf8'));
-                    if (disk && disk.windows && typeof disk.windows === 'object') merged = disk.windows;
+                    merged = CredentialStore._normalizeQuotaWindows(disk);
                 } catch {}
             }
             for (const [realmKey, accounts] of Object.entries(this._quotaWindows)) {

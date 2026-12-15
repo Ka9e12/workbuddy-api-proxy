@@ -13,6 +13,7 @@
  */
 
 import {createChatCompletions, aggregateStreamResponse, isUpstreamBusyCode, isWafBlockCode} from './api.js';
+import {parseUsageQuota} from './quota-window.js';
 import {isNetworkError} from '../../utils/http-client.js';
 import {extractResetAt} from './reset-time.js';
 import logger from '../../utils/logger.js';
@@ -226,6 +227,10 @@ export async function probeOneModel(credential, model, opts = {}) {
  */
 function build(status, model, detail, startedAt, usage, code = null, kind = null, resetAt = 0) {
     const meta = STATUS_META[status] || STATUS_META[PROBE_STATUS.ERROR];
+    // 探针的响应里也可能带 usage.quota（免费档模型），顺手解析出来交回调用方，
+    // 让从未被调度到的账号也能拿到一次上游权威额度，而不是只能看本地估算。
+    // 这里只解析不落盘：探测纪律要求只读，写 quota 窗口是路由层的事。
+    const quota = parseUsageQuota(usage);
     return {
         model,
         status,
@@ -240,7 +245,15 @@ function build(status, model, detail, startedAt, usage, code = null, kind = null
         resetAt: resetAt || 0,
         detail,
         elapsedMs: Date.now() - startedAt,
-        credit: usage?.credit || 0
+        credit: usage?.credit || 0,
+        quota: quota
+            ? {
+                  model: quota.model || model,
+                  percent: quota.percent,
+                  resetAt: quota.resetAt,
+                  sharedModels: quota.sharedModels
+              }
+            : null
     };
 }
 
