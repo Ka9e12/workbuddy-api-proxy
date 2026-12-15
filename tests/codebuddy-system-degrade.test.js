@@ -164,6 +164,9 @@ async function startDegradeUpstream(decide) {
 const CREDS_DIR = '.tmp-system-degrade-creds';
 process.env.CODEBUDDY_CREDS_DIR = CREDS_DIR;
 await mkdir(join(CREDS_DIR, 'credentials'), {recursive: true});
+test.after(async () => {
+    await rm(CREDS_DIR, {recursive: true, force: true});
+});
 const {createChatCompletions} = await import('../src/services/codebuddy/api.js');
 const {clearStrategyMemory} = await import('../src/services/codebuddy/channel-strategy.js');
 
