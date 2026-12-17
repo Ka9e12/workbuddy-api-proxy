@@ -636,16 +636,25 @@
             .guide-steps {
                 display: flex;
                 flex-direction: column;
-                gap: 16px;
+                gap: 12px;
             }
             .guide-step {
                 display: flex;
                 gap: 14px;
                 align-items: flex-start;
+                padding: 14px 16px;
+                background: #fbfcff;
+                border: 1px solid #e8ecf6;
+                border-radius: 10px;
+                transition: border-color 0.2s ease, box-shadow 0.2s ease;
+            }
+            .guide-step:hover {
+                border-color: #c7d2fe;
+                box-shadow: 0 4px 14px rgba(102, 126, 234, 0.08);
             }
             .guide-step-num {
-                width: 28px;
-                height: 28px;
+                width: 30px;
+                height: 30px;
                 border-radius: 50%;
                 background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
                 color: white;
@@ -655,9 +664,15 @@
                 align-items: center;
                 justify-content: center;
                 flex-shrink: 0;
+                box-shadow: 0 3px 8px rgba(102, 126, 234, 0.3);
+            }
+            .guide-step-num.is-note {
+                background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+                box-shadow: 0 3px 8px rgba(234, 88, 12, 0.25);
             }
             .guide-step-body {
                 flex: 1;
+                min-width: 0;
             }
             .guide-step-title {
                 font-weight: 600;
@@ -668,14 +683,18 @@
             .guide-step-desc {
                 font-size: 0.85rem;
                 color: #6b7280;
-                line-height: 1.5;
+                line-height: 1.6;
+            }
+            .guide-step-desc + .guide-step-desc {
+                margin-top: 6px;
             }
             .guide-step-desc code {
-                background: #f1f5f9;
+                background: #eef2ff;
                 padding: 1px 6px;
                 border-radius: 4px;
                 font-size: 0.82rem;
-                color: #7c3aed;
+                color: #5b21b6;
+                font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
             }
             .guide-model-table {
                 width: 100%;
@@ -720,19 +739,19 @@
             }
             .guide-code-block {
                 position: relative;
-                background: #1e293b;
-                border-radius: 8px;
-                margin-top: 8px;
+                background: #0f172a;
+                border: 1px solid #1e293b;
+                border-radius: 10px;
+                margin-top: 10px;
                 overflow: hidden;
             }
             .guide-code-block pre {
                 margin: 0;
-                padding: 14px 18px;
-                padding-right: 48px;
+                padding: 14px 52px 14px 18px;
                 color: #e2e8f0;
                 font-size: 0.82rem;
                 font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
-                line-height: 1.6;
+                line-height: 1.65;
                 overflow-x: auto;
                 white-space: pre;
             }
@@ -740,12 +759,68 @@
                 position: absolute;
                 top: 8px;
                 right: 8px;
+                width: 30px;
+                height: 30px;
+                padding: 0;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
                 background: rgba(255, 255, 255, 0.1);
                 color: #e2e8f0;
                 border: none;
+                border-radius: 6px;
+                font-size: 0.85rem;
+                cursor: pointer;
+                transition: background 0.2s ease;
             }
             .guide-copy-btn:hover {
                 background: rgba(255, 255, 255, 0.2);
+            }
+            .guide-address-box {
+                margin-top: 10px;
+                background: #eff6ff;
+                border: 1px solid #dbeafe;
+                border-radius: 10px;
+                padding: 12px 14px;
+            }
+            .guide-address-row {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                font-size: 0.82rem;
+                color: #1e40af;
+                line-height: 1.6;
+                flex-wrap: wrap;
+            }
+            .guide-address-row + .guide-address-row {
+                margin-top: 6px;
+            }
+            .guide-address-tag {
+                flex-shrink: 0;
+                font-size: 0.72rem;
+                font-weight: 600;
+                color: #1d4ed8;
+                background: #dbeafe;
+                border-radius: 4px;
+                padding: 1px 6px;
+            }
+            .guide-address-row code {
+                background: transparent;
+                padding: 0;
+                color: #1e3a8a;
+                font-size: 0.8rem;
+                word-break: break-all;
+            }
+            .guide-address-hint {
+                flex-basis: 100%;
+                color: #6b7280;
+                font-size: 0.78rem;
+            }
+            @media (max-width: 640px) {
+                .guide-step {
+                    padding: 12px;
+                    gap: 10px;
+                }
             }
         </style>
         <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
@@ -1583,50 +1658,62 @@
                             <div class="guide-step-num">1</div>
                             <div class="guide-step-body">
                                 <div class="guide-step-title">添加凭证</div>
-                                <div class="guide-step-desc">选好域名后点击「开始认证」，在 CodeBuddy 页面完成认证后，返回本页面（<code>${window.location.href}</code>）</div>
+                                <div class="guide-step-desc">选好域名后点击「开始认证」，在 CodeBuddy 页面完成认证后返回本页面（<code>${window.location.href}</code>）。</div>
                             </div>
                         </div>
                         <div class="guide-step">
                             <div class="guide-step-num">2</div>
                             <div class="guide-step-body">
-                                <div class="guide-step-title">兼容 Anthropic 接口协议工具</div>
-                                <div class="guide-step-desc">如 Claude Code、Claude Desktop、Codex 等，编辑 <code>~/.claude/settings.json</code>。推荐使用 <code>ANTHROPIC_AUTH_TOKEN</code>，也兼容 <code>ANTHROPIC_API_KEY</code>；模型名会原样透传给上游，包括 <code>sonnet[1m]</code>、<code>opus[1m]</code>、<code>deepseek-v4-pro[1m]</code> 等变体。</div>
+                                <div class="guide-step-title">Anthropic 协议 · Claude Code / Claude Desktop</div>
+                                <div class="guide-step-desc">编辑 <code>~/.claude/settings.json</code>，写入下面的配置。推荐使用 <code>ANTHROPIC_AUTH_TOKEN</code>，也兼容 <code>ANTHROPIC_API_KEY</code>；模型名会原样透传给上游，包括 <code>sonnet[1m]</code>、<code>opus[1m]</code>、<code>deepseek-v4-pro[1m]</code> 等变体。</div>
                                 <div class="guide-code-block">
                                     <button class="btn-icon guide-copy-btn" onclick="copyGuideConfig()" title="复制">📋</button>
                                     <pre id="guideConfigCode"></pre>
                                 </div>
+                                <div class="guide-step-desc">示例模型 <code>deepseek-v4.1-flash</code> 可直接使用，也可以换成下方「可用模型」中的任意一个。</div>
                             </div>
                         </div>
                         <div class="guide-step">
                             <div class="guide-step-num">3</div>
                             <div class="guide-step-body">
-                                <div class="guide-step-title">兼容 OpenAI 接口协议工具</div>
-                                <div class="guide-step-desc">如 Cursor、Continue、Cline 等，将 Base URL 设置为：</div>
+                                <div class="guide-step-title">OpenAI 协议 · Cursor / Continue / Cline</div>
+                                <div class="guide-step-desc">支持 OpenAI Chat Completions 的工具，将 Base URL 设置为：</div>
                                 <div class="guide-code-block">
                                     <button class="btn-icon guide-copy-btn" onclick="copyGuideOpenAIUrl()" title="复制">📋</button>
                                     <pre id="guideOpenAIUrl"></pre>
                                 </div>
-                                <div class="guide-step-desc" style="margin-top:6px">API Key 使用上方显示的 Key</div>
+                                <div class="guide-step-desc">API Key 使用上方显示的 Key。</div>
                             </div>
                         </div>
                         <div class="guide-step">
                             <div class="guide-step-num">4</div>
                             <div class="guide-step-body">
-                                <div class="guide-step-title">兼容 OpenAI Responses API 工具</div>
-                                <div class="guide-step-desc">如 Cherry Studio 等，将 Base URL 设置为：</div>
+                                <div class="guide-step-title">OpenAI Responses API · Cherry Studio 等</div>
+                                <div class="guide-step-desc">支持 Responses API 的工具，将 Base URL 设置为：</div>
                                 <div class="guide-code-block">
                                     <button class="btn-icon guide-copy-btn" onclick="copyGuideResponsesUrl()" title="复制">📋</button>
                                     <pre id="guideResponsesUrl"></pre>
                                 </div>
-                                <div class="guide-step-desc" style="margin-top:6px">API Key 使用上方显示的 Key，需在工具中选择 <code>Responses API</code> 模式</div>
+                                <div class="guide-step-desc">API Key 使用上方显示的 Key，并在工具中选择 <code>Responses API</code> 模式。</div>
                             </div>
                         </div>
                         <div class="guide-step">
-                            <div class="guide-step-num">!</div>
+                            <div class="guide-step-num is-note">!</div>
                             <div class="guide-step-body">
                                 <div class="guide-step-title">关于接入地址</div>
-                                <div class="guide-step-desc">上面的地址是本机推荐地址（<code>127.0.0.1</code>），固定不变，填一次就不用再改。本机运行 Claude Code、Codex、Cursor 等工具都用它。</div>
-                                <div class="guide-step-desc" id="guideLanNote" style="margin-top:6px;display:none;color:#b45309"></div>
+                                <div class="guide-step-desc">上面的示例地址是本机推荐地址（<code>127.0.0.1</code>），固定不变，填一次就不用再改；本机运行 Claude Code、Codex、Cursor 等工具都用它。</div>
+                                <div class="guide-address-box">
+                                    <div class="guide-address-row">
+                                        <span class="guide-address-tag">本机</span>
+                                        <code id="guideLocalBase"></code>
+                                        <span class="guide-address-hint">OpenAI / Responses 用 <code>/codebuddy/v1</code>，Anthropic 用 <code>/codebuddy/anthropic</code>。</span>
+                                    </div>
+                                    <div class="guide-address-row" id="guideLanRow" style="display:none">
+                                        <span class="guide-address-tag">其他设备</span>
+                                        <code id="guideLanBase"></code>
+                                        <span class="guide-address-hint">手机或另一台电脑请改用这个地址；它由校园网 DHCP 分配，换网络会变。要固定地址可用 Tailscale 并设置 <code>PUBLIC_HOST</code>。</span>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                         <div class="guide-step">
@@ -3832,9 +3919,9 @@
   "env": {
     "ANTHROPIC_AUTH_TOKEN": "${apiKeyPlain || apiKeyMasked}",
     "ANTHROPIC_BASE_URL": "${baseUrl}/codebuddy/anthropic",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "glm-5.1",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL": "glm-5.1",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL": "glm-5.0"
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-v4.1-flash",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-v4.1-flash",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-v4.1-flash"
   }
 }`;
                 const openaiUrlEl = document.getElementById('guideOpenAIUrl');
@@ -3845,12 +3932,15 @@
                 if (responsesUrlEl) {
                     responsesUrlEl.textContent = `${baseUrl}/codebuddy/v1`;
                 }
-                const lanNoteEl = document.getElementById('guideLanNote');
-                if (lanNoteEl) {
-                    lanNoteEl.style.display = LAN_BASE_URL ? 'block' : 'none';
-                    if (LAN_BASE_URL) {
-                        lanNoteEl.textContent = `其他设备（手机/另一台电脑）请改用 ${LAN_BASE_URL}/codebuddy/v1 或 ${LAN_BASE_URL}/codebuddy/anthropic。该地址由校园网 DHCP 分配，换网络会变；要固定地址可用 Tailscale 并设置 PUBLIC_HOST。`;
-                    }
+                const localBaseEl = document.getElementById('guideLocalBase');
+                if (localBaseEl) {
+                    localBaseEl.textContent = baseUrl;
+                }
+                const lanRow = document.getElementById('guideLanRow');
+                const lanBaseEl = document.getElementById('guideLanBase');
+                if (lanRow && lanBaseEl) {
+                    lanRow.style.display = LAN_BASE_URL ? 'flex' : 'none';
+                    if (LAN_BASE_URL) lanBaseEl.textContent = LAN_BASE_URL;
                 }
             }
 
