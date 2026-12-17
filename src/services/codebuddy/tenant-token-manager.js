@@ -533,10 +533,20 @@ class TenantTokenManager {
      * @param {number[]} [opts.excludeIndexes] - 本次请求已经失败过的账号，重试时排除
      * @param {boolean} [opts.preferDifferentSite] - 优先挑上游站点与 excludeIndexes 不同的账号
      *        （跨站点重试的价值远大于同站点换号：国际站的 WAF 拦不到国内站）
+     * @param {string[]} [opts.preferredFallbackKeys] - 兜底选号时优先匹配的账号键（user_id），
+     *        如「最近作废积分包」所属账号；仅影响全池冷却时的兜底顺序
      * @returns {Object|null}
      */
     getNextCredential(opts = {}) {
-        const {sessionKey, model, allowedFilenames, affinityScope, excludeIndexes, preferDifferentSite} = opts;
+        const {
+            sessionKey,
+            model,
+            allowedFilenames,
+            affinityScope,
+            excludeIndexes,
+            preferDifferentSite,
+            preferredFallbackKeys
+        } = opts;
         if (this.credentials.length === 0) {
             return null;
         }
@@ -613,7 +623,7 @@ class TenantTokenManager {
             // 所有凭证都在冷却：兜底选"最早到期"的那个临时代班（不打穿长冷却）
             // 纪律：不得清空冷却标记、不得推进任何计数（否则重试本身把账号越推越冷）
             // 兜底同样受作用域约束 —— 这是第二条越权通道，白名单里没有可用号时必须返回 null。
-            const fallback = this._selectFallback(model, allowedSet);
+            const fallback = this._selectFallback(model, allowedSet, preferredFallbackKeys);
             if (fallback) return fallback;
             logger.error('No valid (non-expired) credentials available');
             this.lastReturnedIndex = null;
@@ -743,11 +753,19 @@ class TenantTokenManager {
      * 兜底选择（全池冷却时）：按最早的冷却到期时间挑一个，且不推进任何计数
      * @param {string} [model]
      * @param {Set<string>|null} [allowedSet] - 作用域；null 表示不限
+     * @param {string[]} [preferredFallbackKeys] - 优先匹配的账号键（user_id），按顺序优先
      * @returns {Object|null}
      */
-    _selectFallback(model, allowedSet = null) {
+    _selectFallback(model, allowedSet = null, preferredFallbackKeys = null) {
+        const preferred = Array.isArray(preferredFallbackKeys)
+            ? preferredFallbackKeys.map((k) => String(k)).filter(Boolean)
+            : [];
+        const preferredSet = preferred.length > 0 ? new Set(preferred) : null;
+        // 偏好账号内按 earliest expiry 挑；全局候选作兜底
         let bestIndex = -1;
         let bestExpiry = Infinity;
+        let preferredIndex = -1;
+        let preferredExpiry = Infinity;
         for (let i = 0; i < this.credentials.length; i++) {
             if (!this._isAllowed(i, allowedSet)) continue;
             if (this.disabledIndexes.includes(i)) continue;
@@ -759,13 +777,26 @@ class TenantTokenManager {
                 bestExpiry = expiry;
                 bestIndex = i;
             }
+            if (preferredSet && preferredSet.has(String(this.credentials[i].data?.user_id || ''))) {
+                if (expiry < preferredExpiry) {
+                    preferredExpiry = expiry;
+                    preferredIndex = i;
+                }
+            }
+        }
+        if (preferredIndex >= 0) {
+            bestIndex = preferredIndex;
         }
         if (bestIndex < 0) {
             logger.error('No credential available even after fallback');
             this.lastReturnedIndex = null;
             return null;
         }
-        logger.warn(`Fallback pick: credential #${bestIndex} (earliest cooldown expiry)`);
+        logger.warn(
+            `Fallback pick: credential #${bestIndex} (` +
+                (preferredIndex >= 0 ? 'preferred by soonest expiry' : 'earliest cooldown expiry') +
+                ')'
+        );
         this.lastReturnedIndex = bestIndex;
         // 标记本次走了兜底路径：调用方据此不推进软冷却连续计数
         this.lastPickWasFallback = true;

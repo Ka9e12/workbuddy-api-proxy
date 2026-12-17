@@ -35,11 +35,11 @@ test('账号级状态码要换号', () => {
     assert.equal(shouldFailover(apiError(404)), true);
 });
 
-test('模型级不可用不换号（换号无效，换模型才有用）', () => {
-    assert.equal(shouldFailover(apiError(429, 6004)), false);
-    assert.equal(shouldFailover(apiError(400, '6004')), false);
-    assert.equal(shouldFailover(apiError(429, 11102)), false);
-    assert.equal(shouldFailover(apiError(400, '11102')), false);
+test('模型级额度/权限先换号，换完再走模型降级链', () => {
+    assert.equal(shouldFailover(apiError(429, 6004)), true);
+    assert.equal(shouldFailover(apiError(400, '6004')), true);
+    assert.equal(shouldFailover(apiError(429, 11102)), true);
+    assert.equal(shouldFailover(apiError(400, '11102')), true);
 });
 
 test('渠道级错误允许换号（配合 preferDifferentSite 才有意义）', () => {
@@ -74,11 +74,11 @@ test('多账号池按配置取上限，但不超过可用号数', () => {
     assert.equal(resolveMaxAttempts(3, 3), 3);
 });
 
-test('配置非法时回落到默认值', () => {
-    assert.equal(resolveMaxAttempts(3, 0), DEFAULT_MAX_ATTEMPTS);
-    assert.equal(resolveMaxAttempts(3, -1), DEFAULT_MAX_ATTEMPTS);
-    assert.equal(resolveMaxAttempts(3, NaN), DEFAULT_MAX_ATTEMPTS);
-    assert.equal(resolveMaxAttempts(3, undefined), DEFAULT_MAX_ATTEMPTS);
+test('未配置或配置非法时沿可用账号链试完', () => {
+    assert.equal(resolveMaxAttempts(3, 0), 3);
+    assert.equal(resolveMaxAttempts(3, -1), 3);
+    assert.equal(resolveMaxAttempts(3, NaN), 3);
+    assert.equal(resolveMaxAttempts(3, undefined), 3);
 });
 
 test('默认尝试次数是 2（首次 + 一次换号）', () => {

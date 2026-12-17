@@ -43,9 +43,12 @@ export function resolveFailoverDelay(configured) {
  * - 6021（集群排队）/ 11128（WAF 拦截）：同站点换号没用，但**跨站点**有用
  *   —— 国际站的 WAF 拦不到国内站。调用方应配合 preferDifferentSite 使用。
  *
+ * 值得换的还有：
+ * - 6004（今日额度用完）/ 11102（模型权限或不存在）：额度/权限按账号计，
+ *   同一个模型换个号可能还有额度或有权限；全部号都失败后再走模型降级链
+ *
  * 不值得换的：
  * - 400 请求体不合法：换谁都是同一个错
- * - 6004 / 11102 模型级不可用：是该模型的问题，换号无效
  * - 11128（WAF）且池子里没有其它站点可换：同站点换号没用，换到别的站点才有效
  *
  * @param {Error} error
@@ -62,8 +65,8 @@ export function shouldFailover(error, context = {}) {
     const status = Number(error.status);
     const code = error.code;
 
-    // 模型级不可用：换号无效（换模型才有用）
-    if (code === 6004 || code === '6004' || code === 11102 || code === '11102') return false;
+    // 模型级额度/权限：按账号计，换号可能有效（换完再降级模型）
+    if (code === 6004 || code === '6004' || code === 11102 || code === '11102') return true;
 
     // 渠道级排队：同站点换号无效，但调用方会优先挑别的站点
     if (isUpstreamBusyCode(code)) return true;
@@ -93,15 +96,15 @@ export function shouldFailover(error, context = {}) {
 /**
  * 计算本次请求最多尝试几次
  *
- * 只有池子里还有别的可用号时才值得重试 —— 单号池换号换不出新结果，
- * 只是把同一份失败再付一次超时代价。
+ * 默认沿可用账号链试完（每个号最多一次）；显式配置了上限时按上限截断。
+ * 单号池换号换不出新结果，直接返回 1，不白等一轮超时。
  *
  * @param {number} availableCount - 作用域内可用账号数
- * @param {number} [configured] - 配置的上限（环境变量）
+ * @param {number} [configured] - 配置的上限（环境变量）；未配置/非法时沿链试完
  * @returns {number} 实际尝试次数上限（含首次），最小 1
  */
-export function resolveMaxAttempts(availableCount, configured = DEFAULT_MAX_ATTEMPTS) {
-    const cap = Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : DEFAULT_MAX_ATTEMPTS;
+export function resolveMaxAttempts(availableCount, configured) {
+    const cap = Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : Infinity;
     if (!Number.isFinite(availableCount) || availableCount <= 1) return 1;
     return Math.min(cap, availableCount);
 }

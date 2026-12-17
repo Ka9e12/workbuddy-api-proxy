@@ -30,6 +30,7 @@ import {
 import {getCodebuddyBaseUrl, getCodebuddyBaseUrlOptions, getEnterpriseBaseUrls, BLOCKED_DOMAINS, isPersonalHost, CODEBUDDY_CLI_VERSION, VENDOR_META, VENDOR_ORDER} from '../services/codebuddy/config.js';
 import {gatherAllStats, broadcast, isClusterMode, getCurrentPort} from '../utils/cluster-broadcaster.js';
 import {getRecommendedBaseUrl, getLanBaseUrl} from '../utils/access-host.js';
+import {getRoutingConfig, setRoutingConfig} from '../services/codebuddy/routing-config.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -1258,6 +1259,24 @@ export async function routeCodebuddyFrontend(req, res) {
     }
     if (pathname === '/codebuddyFE/credentials/reset-ratelimit' && method === 'POST') {
         return handleCredentials(req, res, 'reset-ratelimit');
+    }
+
+    // 路由策略（模型降级链 / 兜底偏好）
+    if (pathname === '/codebuddyFE/routing' && method === 'GET') {
+        return sendJson(res, 200, {config: getRoutingConfig()});
+    }
+    if (pathname === '/codebuddyFE/routing' && method === 'POST') {
+        try {
+            const body = await readJsonBody(req);
+            const patch = {};
+            if (body.modelFallbackChains !== undefined) patch.modelFallbackChains = body.modelFallbackChains;
+            if (body.fallbackPreferExpiring !== undefined) patch.fallbackPreferExpiring = body.fallbackPreferExpiring !== false;
+            const config = setRoutingConfig(patch);
+            return sendJson(res, 200, {message: '路由策略已保存', config});
+        } catch (error) {
+            logger.error('保存路由策略失败:', error);
+            return sendJson(res, 500, {error: error.message});
+        }
     }
     // 模型可用性探测（SSE 逐条返回，见 handleTestCredentialModels）
     if (pathname === '/codebuddyFE/credentials/models' && method === 'GET') {

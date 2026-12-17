@@ -35,6 +35,8 @@ import {
 } from '../services/codebuddy/auth.js';
 import {classifyStreamOutcome} from '../services/codebuddy/stream-outcome.js';
 import {shouldFailover, resolveMaxAttempts, resolveFailoverDelay, DEFAULT_MAX_ATTEMPTS, DEFAULT_FAILOVER_DELAY_MS} from '../services/codebuddy/failover.js';
+import {getModelFallbackChain, isFallbackPreferExpiringEnabled} from '../services/codebuddy/routing-config.js';
+import {getPreferredFallbackUserIds} from '../services/codebuddy/billing.js';
 import {pickScopedModelTargets, mergeModelResults, mapCodebuddyModelName} from '../services/codebuddy/model-scope.js';
 import {modelPermissionStore} from '../services/codebuddy/model-permissions.js';
 import {credentialStore} from '../services/codebuddy/credential-store.js';
@@ -328,7 +330,9 @@ function getCredentialOrFail(opts = {}) {
     const credential = getCredential({
         ...rest,
         allowedFilenames: scopeOf(req),
-        affinityScope: affinityScopeOf(req)
+        affinityScope: affinityScopeOf(req),
+        // 兜底选号（全池冷却时）优先「最近作废积分包」所属账号，通用规则不写死站点/模型
+        preferredFallbackKeys: isFallbackPreferExpiringEnabled() ? getPreferredFallbackUserIds() : undefined
     });
     if (!credential) {
         return {error: {status: 503, message: 'No available credentials'}};
@@ -405,77 +409,113 @@ function hasOtherSiteCredential(req, model, excludeIndexes = [], failedSite = ''
  * @param {Object} params.req - 原始请求（读 Key 作用域）
  * @param {string} [params.sessionKey]
  * @param {string} [params.model]
- * @param {Function} params.send - (payload, credential, meta) => Promise<response>
- *        payload 已在外部构造好，credential 由本函数挑选
+ * @param {Function} params.send - (credential, meta) => Promise<response>
+ *        meta.model 为本次尝试实际使用的模型（可能因降级链切换），调用方据此重建 payload
  * @param {Function} [params.onFailure] - (error, credIndex, model) => void，用于归因冷却
+ * @param {string[]} [params.fallbackModels] - 额外的模型降级顺序；省略时从路由配置读取
  * @returns {Promise<{response: Object, credential: Object, credIndex: number, meta: Object}>}
  */
-async function requestWithFailover({req, sessionKey, model, send, onFailure}) {
-    const maxAttempts = resolveMaxAttempts(
-        countUsableCredentials(req, model),
-        intEnv('CODEBUDDY_FAILOVER_ATTEMPTS', {default: DEFAULT_MAX_ATTEMPTS, min: 1, max: 5})
-    );
-
-    const triedIndexes = [];
-    let lastError = null;
-    let lastCredential = null;
-    let lastCredIndex = -1;
-    let lastMeta = {};
+async function requestWithFailover({req, sessionKey, model, send, onFailure, fallbackModels}) {
+    const configuredChain = Array.isArray(fallbackModels) ? fallbackModels : getModelFallbackChain(model);
+    const modelChain = [];
+    for (const m of [model, ...configuredChain]) {
+        const name = String(m ?? '').trim();
+        if (name && !modelChain.includes(name)) modelChain.push(name);
+    }
+    if (modelChain.length === 0) modelChain.push(model);
 
     const retryDelayMs = resolveFailoverDelay(
         intEnv('CODEBUDDY_FAILOVER_DELAY_MS', {default: DEFAULT_FAILOVER_DELAY_MS, min: 0, max: 60000})
     );
+    const configuredMaxAttempts = intEnv('CODEBUDDY_FAILOVER_ATTEMPTS', {default: undefined, min: 1, max: 1000});
 
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const authResult = getCredentialOrFail({
-            req,
-            sessionKey,
-            model,
-            // 第一次不排除任何号；重试时排除已试过的，并优先换站点
-            excludeIndexes: triedIndexes.length > 0 ? triedIndexes : undefined,
-            preferDifferentSite: triedIndexes.length > 0
-        });
+    let lastError = null;
+    let lastCredential = null;
+    let lastCredIndex = -1;
+    let lastMeta = {};
+    let globalAttempt = 0;
 
-        if (authResult.error) {
-            // 没有可用号了：如果之前失败过，把上游错误回给客户端（更能说明问题）；
-            // 否则报"无可用凭证"
-            if (lastError) break;
-            throw Object.assign(new Error(authResult.error.message), {status: authResult.error.status});
-        }
+    for (let modelIdx = 0; modelIdx < modelChain.length; modelIdx++) {
+        const currentModel = modelChain[modelIdx];
+        const hasNextModel = modelIdx + 1 < modelChain.length;
+        const maxAttempts = resolveMaxAttempts(countUsableCredentials(req, currentModel), configuredMaxAttempts);
+        const triedIndexes = [];
+        let modelError = null;
+        let switchModel = false;
 
-        const credential = authResult.credential;
-        const credIndex = indexOfCredential(credential);
-        const meta = {attempt, isRetry: attempt > 0};
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+            const authResult = getCredentialOrFail({
+                req,
+                sessionKey,
+                model: currentModel,
+                // 第一次不排除任何号；重试时排除已试过的，并优先换站点
+                excludeIndexes: triedIndexes.length > 0 ? triedIndexes : undefined,
+                preferDifferentSite: triedIndexes.length > 0
+            });
 
-        try {
-            const response = await send(credential, meta);
-            return {response, credential, credIndex, meta};
-        } catch (error) {
-            lastError = error;
-            lastCredential = credential;
-            lastCredIndex = credIndex;
-            lastMeta = meta;
-
-            // 先归因：让冷却/熔断照常生效，下一次选号就不会再挑它
-            if (onFailure) onFailure(error, credIndex, model);
-
-            if (credIndex >= 0) triedIndexes.push(credIndex);
-
-            const moreAttemptsLeft = attempt + 1 < maxAttempts;
-            const failedSite = credIndex >= 0 ? credentialStore.getTokenManager()._siteOf(credIndex) : '';
-            const otherSiteAvailable = hasOtherSiteCredential(req, model, triedIndexes, failedSite);
-            if (!moreAttemptsLeft || !shouldFailover(error, {otherSiteAvailable})) {
-                throw error;
+            if (authResult.error) {
+                // 当前模型没有可用号了：配置了降级链就切下一个模型
+                if (hasNextModel) {
+                    switchModel = true;
+                    break;
+                }
+                // 没有更多模型：如果之前失败过，把上游错误回给客户端（更能说明问题）；
+                // 否则报"无可用凭证"
+                if (modelError || lastError) break;
+                throw Object.assign(new Error(authResult.error.message), {status: authResult.error.status});
             }
 
-            logger.warn(
-                `[CodeBuddy] 请求失败，换号重试（第 ${attempt + 2}/${maxAttempts} 次）：` +
-                    `${error.message?.slice(0, 120) || error}`
-            );
+            const credential = authResult.credential;
+            const credIndex = indexOfCredential(credential);
+            const meta = {attempt: globalAttempt, modelAttempt: attempt, isRetry: globalAttempt > 0, model: currentModel};
+            globalAttempt++;
 
-            // 换号之间留出间隔：连续换号猛撞上游只会触发更多 429/11128
-            if (retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+            try {
+                const response = await send(credential, meta);
+                return {response, credential, credIndex, meta};
+            } catch (error) {
+                lastError = error;
+                lastCredential = credential;
+                lastCredIndex = credIndex;
+                lastMeta = meta;
+                modelError = error;
+
+                // 先归因：让冷却/熔断照常生效，下一次选号就不会再挑它
+                if (onFailure) onFailure(error, credIndex, currentModel);
+
+                if (credIndex >= 0) triedIndexes.push(credIndex);
+
+                const moreAttemptsLeft = attempt + 1 < maxAttempts;
+                const failedSite = credIndex >= 0 ? credentialStore.getTokenManager()._siteOf(credIndex) : '';
+                const otherSiteAvailable = hasOtherSiteCredential(req, currentModel, triedIndexes, failedSite);
+                const canRetryAccount = shouldFailover(error, {otherSiteAvailable});
+                // 非账号级错误：换号、换模型都不会成功，直接抛
+                if (!canRetryAccount) throw error;
+                if (!moreAttemptsLeft) {
+                    // 当前模型的账号已全部试完：配置了降级链就切下一个模型（重置已试账号）
+                    if (hasNextModel) {
+                        switchModel = true;
+                        break;
+                    }
+                    throw error;
+                }
+
+                logger.warn(
+                    `[CodeBuddy] 请求失败，换号重试（模型 ${currentModel}，第 ${attempt + 2}/${maxAttempts} 次）：` +
+                        `${error.message?.slice(0, 120) || error}`
+                );
+
+                // 换号之间留出间隔：连续换号猛撞上游只会触发更多 429/11128
+                if (retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+            }
         }
+
+        if (switchModel && hasNextModel) {
+            logger.warn(`[CodeBuddy] 模型 ${currentModel} 所有账号失败，切换到降级模型 ${modelChain[modelIdx + 1]}`);
+            continue;
+        }
+        if (modelError) throw modelError;
+        if (lastError) break;
     }
 
     // 重试中把号用光了：抛最后一次的错误
@@ -521,18 +561,23 @@ async function handleOpenAIChatCompletions(req, res) {
             sessionKey,
             model,
             onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
-            send: (credential) =>
-                createChatCompletions(openAIPayload, {
+            send: (credential, meta) => {
+                // 模型降级时本次尝试实际使用的模型以 meta.model 为准
+                if (meta?.model && meta.model !== openAIPayload.model) openAIPayload.model = meta.model;
+                return createChatCompletions(openAIPayload, {
                     credential,
                     conversationId: req.headers['x-conversation-id'],
                     sessionKey,
                     conversationRequestId: req.headers['x-conversation-request-id'],
                     conversationMessageId: req.headers['x-conversation-message-id'],
                     requestId: req.headers['x-request-id']
-                })
+                });
+            }
         });
         const response = outcome.response;
         credIndex = outcome.credIndex;
+        const usedModel = outcome.meta?.model || model;
+        model = usedModel;
         // 记账要按站点分开：国内站与国际站的积分是两套独立的账
         const realm = realmKeyOf(outcome.credential);
         const account = accountKeyOfCredIndex(credIndex);
@@ -552,8 +597,8 @@ async function handleOpenAIChatCompletions(req, res) {
                     credentialStore.incrementApiCallCount();
                     credentialStore.incrementTokenUsage(inputTokens, outputTokens, cacheHitTokens);
                     credentialStore.incrementCreditUsage(credit);
-                    credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit, realm, streamModel || model, account);
-                    recordQuotaWindow(realm, streamModel || model, streamQuota, account);
+                    credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit, realm, streamModel || usedModel, account);
+                    recordQuotaWindow(realm, streamModel || usedModel, streamQuota, account);
                 },
                 {
                     // 成功判定延后到流真正结束（而非拿到 200 响应头就记成功）
@@ -575,8 +620,8 @@ async function handleOpenAIChatCompletions(req, res) {
             credentialStore.incrementApiCallCount();
             credentialStore.incrementTokenUsage(inputTokens, outputTokens, cacheHitTokens);
             credentialStore.incrementCreditUsage(credit);
-            credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit, realm, model, account);
-            recordQuotaWindow(realm, model, aggregated.usage?.quota, account);
+            credentialStore.recordDailyUsage(inputTokens, outputTokens, cacheHitTokens, credit, realm, usedModel, account);
+            recordQuotaWindow(realm, usedModel, aggregated.usage?.quota, account);
 
             const openAIResponse = {
                 id: aggregated.id || `chatcmpl_${Date.now()}`,
@@ -770,9 +815,10 @@ async function handleAnthropicMessages(req, res) {
             sessionKey,
             model,
             onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
-            send: async (credential) => {
+            send: async (credential, meta) => {
                 // 每次尝试都重置：换号重试时不能残留上一次的字节
                 firstChunk = null;
+                if (meta?.model && meta.model !== openAIPayload.model) openAIPayload.model = meta.model;
                 const response = await createChatCompletions(openAIPayload, {
                     credential,
                     conversationId: req.headers['x-conversation-id'],
@@ -794,6 +840,7 @@ async function handleAnthropicMessages(req, res) {
         });
         const response = outcome.response;
         credIndex = outcome.credIndex;
+        model = outcome.meta?.model || model;
         const realm = realmKeyOf(outcome.credential);
         const account = accountKeyOfCredIndex(credIndex);
 
@@ -1166,18 +1213,21 @@ async function handleResponsesAPI(req, res) {
             sessionKey,
             model,
             onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
-            send: (credential) =>
-                createChatCompletions(chatReq, {
+            send: (credential, meta) => {
+                if (meta?.model && meta.model !== chatReq.model) chatReq.model = meta.model;
+                return createChatCompletions(chatReq, {
                     credential,
                     conversationId: req.headers['x-conversation-id'],
                     sessionKey,
                     conversationRequestId: req.headers['x-conversation-request-id'],
                     conversationMessageId: req.headers['x-conversation-message-id'],
                     requestId: req.headers['x-request-id']
-                })
+                });
+            }
         });
         const response = outcome.response;
         credIndex = outcome.credIndex;
+        model = outcome.meta?.model || model;
         const realm = realmKeyOf(outcome.credential);
         const account = accountKeyOfCredIndex(credIndex);
 
@@ -1357,15 +1407,18 @@ async function handleResponsesCompact(req, res) {
             sessionKey,
             model,
             onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
-            send: (credential) =>
-                createChatCompletions(chatReq, {
+            send: (credential, meta) => {
+                if (meta?.model && meta.model !== chatReq.model) chatReq.model = meta.model;
+                return createChatCompletions(chatReq, {
                     credential,
                     conversationId: req.headers['x-conversation-id'],
                     sessionKey
-                })
+                });
+            }
         });
         const response = outcome.response;
         credIndex = outcome.credIndex;
+        model = outcome.meta?.model || model;
         const realm = realmKeyOf(outcome.credential);
         const account = accountKeyOfCredIndex(credIndex);
 
@@ -1596,20 +1649,26 @@ export function handleCodebuddyResponsesWS(clientWs, req) {
                     sessionKey,
                     model: mappedModel,
                     onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
-                    send: (credential) =>
-                        createChatCompletions(chatReq, {
+                    send: (credential, meta) => {
+                        if (meta?.model && meta.model !== chatReq.model) {
+                            chatReq.model = meta.model;
+                            lastModel = meta.model;
+                        }
+                        return createChatCompletions(chatReq, {
                             credential,
                             conversationId: req.headers['x-conversation-id'],
                             sessionKey,
                             conversationRequestId: req.headers['x-conversation-request-id'],
                             conversationMessageId: req.headers['x-conversation-message-id'],
                             requestId: req.headers['x-request-id']
-                        })
+                        });
+                    }
                 });
                 response = outcome.response;
                 credIndex = outcome.credIndex;
                 lastRealm = realmKeyOf(outcome.credential);
                 lastAccount = accountKeyOfCredIndex(credIndex);
+                lastModel = outcome.meta?.model || lastModel;
             } catch (err) {
                 throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
                     name: 'ResponsesWSError',
@@ -1678,7 +1737,7 @@ export function handleCodebuddyResponsesWS(clientWs, req) {
                 // 被外部提前终止（客户端关 WS / signal.aborted）时不算成功，按 client-abort 处理。
                 accountStreamOutcome({
                     credIndex,
-                    model: mappedModel,
+                    model: lastModel,
                     sessionKey,
                     affinityScope: affinityScopeOf(req),
                     error: streamError,

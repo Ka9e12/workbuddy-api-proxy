@@ -868,6 +868,7 @@
                     });
 
                     loadCredentials();
+                    loadRoutingConfig();
                     loadApiKeys();
                     refreshBilling();
                     loadModels();
@@ -1483,6 +1484,35 @@
                 </div>
 
                 <div class="card">
+                    <h2>路由策略</h2>
+                    <p style="font-size:0.8rem;color:#6b7280;margin:-6px 0 12px;">
+                        模型降级链：每行一个「主模型: 降级模型1, 降级模型2」。主模型所有账号都失败后，按顺序切到下一个模型重试。
+                    </p>
+                    <div class="config-row">
+                        <div class="config-label">
+                            模型降级链
+                            <p>留空表示不降级，直接返回错误</p>
+                        </div>
+                        <div class="config-control">
+                            <textarea id="fallbackChainsInput" rows="4" placeholder="deepseek-v4-pro: deepseek-v4, deepseek-v3"
+                                style="width:420px;max-width:100%;font-family:monospace;font-size:0.85rem;padding:8px;border:1px solid #d1d5db;border-radius:6px;"></textarea>
+                        </div>
+                    </div>
+                    <div class="config-row">
+                        <div class="config-label">
+                            兜底优先最近作废积分包
+                            <p>全池冷却时，优先选「最近作废积分包」所属账号，减少积分浪费</p>
+                        </div>
+                        <div class="config-control">
+                            <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;">
+                                <input type="checkbox" id="fallbackPreferExpiringInput" style="margin:0;"> 启用
+                            </label>
+                        </div>
+                    </div>
+                    <button class="btn btn-primary btn-small" onclick="saveRoutingConfig()">保存路由策略</button>
+                </div>
+
+                <div class="card">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                         <h2>积分与签到</h2>
                         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
@@ -1837,6 +1867,14 @@
                                               })
                                               .join('')
                                         : '';
+                                // 软降级：窗口内连续限流后临时排到队尾，冷却可能已过期但降级仍在
+                                const softDemoteTag = cred.isSoftDemoted
+                                    ? '<span class="badge-modellock" title="窗口内连续限流 ' +
+                                      (cred.softDemotionStrikes || 0) +
+                                      ' 次，临时排到队尾">软降级 ' +
+                                      Math.max(1, Math.round((cred.softDemotionRemainingMs || 0) / 1000)) +
+                                      's</span>'
+                                    : '';
                                 return `
                         <li class="credential-item ${itemClass}"
                             data-filename="${(cred.filename || '').replace(/"/g, '&quot;')}"
@@ -1844,7 +1882,7 @@
                             <div style="display:flex;align-items:flex-start;gap:10px;flex:1;min-width:0;">
                                 <span class="drag-handle" draggable="true" title="按住拖动调整优先级">⠿</span>
                                 <div class="credential-info" style="flex:1;min-width:0;">
-                                    <h4>${cred.priorityRank >= 0 ? '<span class="priority-rank' + (cred.priorityRank === 0 ? ' top' : '') + '">' + (cred.priorityRank + 1) + '</span>' : ''}${cred.email || cred.userId}${activeTag}${rateLimitTag}${modelLockTag}</h4>
+                                    <h4>${cred.priorityRank >= 0 ? '<span class="priority-rank' + (cred.priorityRank === 0 ? ' top' : '') + '">' + (cred.priorityRank + 1) + '</span>' : ''}${cred.email || cred.userId}${activeTag}${rateLimitTag}${modelLockTag}${softDemoteTag}</h4>
                                     <p>${statusParts.join(' | ')}</p>
                                 </div>
                             </div>
@@ -2124,6 +2162,51 @@
                 } catch (error) {
                     showToast('配置失败: ' + error.message, 'error');
                     document.getElementById('startupCheckinToggle').checked = !checked;
+                }
+            }
+
+            async function loadRoutingConfig() {
+                try {
+                    const response = await fetch(API_BASE + '/routing');
+                    const data = await response.json();
+                    const config = data.config || {};
+                    const chains = config.modelFallbackChains || {};
+                    const text = Object.entries(chains)
+                        .map(([from, to]) => from + ': ' + (Array.isArray(to) ? to.join(', ') : ''))
+                        .join('\n');
+                    const chainsEl = document.getElementById('fallbackChainsInput');
+                    if (chainsEl) chainsEl.value = text;
+                    const preferEl = document.getElementById('fallbackPreferExpiringInput');
+                    if (preferEl) preferEl.checked = config.fallbackPreferExpiring !== false;
+                } catch (error) {
+                    showToast('加载路由策略失败: ' + error.message, 'error');
+                }
+            }
+
+            async function saveRoutingConfig() {
+                const raw = document.getElementById('fallbackChainsInput').value || '';
+                const modelFallbackChains = {};
+                for (const line of raw.split('\n')) {
+                    const trimmed = line.trim();
+                    if (!trimmed) continue;
+                    const idx = trimmed.indexOf(':');
+                    if (idx <= 0) continue;
+                    const from = trimmed.slice(0, idx).trim();
+                    const to = trimmed.slice(idx + 1).split(',').map((s) => s.trim()).filter(Boolean);
+                    if (from && to.length > 0) modelFallbackChains[from] = to;
+                }
+                const fallbackPreferExpiring = document.getElementById('fallbackPreferExpiringInput').checked;
+                try {
+                    const response = await fetch(API_BASE + '/routing', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({modelFallbackChains, fallbackPreferExpiring})
+                    });
+                    const data = await response.json();
+                    if (response.ok) showToast(data.message || '路由策略已保存');
+                    else showToast(data.error || '保存失败', 'error');
+                } catch (error) {
+                    showToast('保存路由策略失败: ' + error.message, 'error');
                 }
             }
 
