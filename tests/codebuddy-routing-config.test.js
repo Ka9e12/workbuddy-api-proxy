@@ -5,8 +5,16 @@ import {join} from 'node:path';
 
 process.env.CODEBUDDY_CREDS_DIR = '.tmp-routing-config-creds';
 
-const {getRoutingConfig, getModelFallbackChain, isFallbackPreferExpiringEnabled, setRoutingConfig, setModelFallbackChain, resetRoutingConfigCache, DEFAULT_ROUTING_CONFIG} =
-    await import('../src/services/codebuddy/routing-config.js');
+const {
+    getRoutingConfig,
+    getAggregateModel,
+    getAggregateCandidates,
+    isAggregateEnabled,
+    isAggregateModelName,
+    setRoutingConfig,
+    resetRoutingConfigCache,
+    DEFAULT_ROUTING_CONFIG
+} = await import('../src/services/codebuddy/routing-config.js');
 const {CODEBUDDY_CREDS_DIR} = await import('../src/services/codebuddy/config.js');
 
 test.before(async () => {
@@ -19,45 +27,57 @@ test.after(async () => {
     await rm(CODEBUDDY_CREDS_DIR, {recursive: true, force: true});
 });
 
-test('默认配置：无降级链，兜底优先作废包开启', () => {
+test('默认配置：聚合模型关闭，候选链为空', () => {
     resetRoutingConfigCache();
     assert.deepEqual(getRoutingConfig(), DEFAULT_ROUTING_CONFIG);
-    assert.deepEqual(getModelFallbackChain('deepseek-v4-pro'), []);
-    assert.equal(isFallbackPreferExpiringEnabled(), true);
+    assert.equal(isAggregateEnabled(), false);
+    assert.equal(isAggregateModelName('group/auto'), false);
+    assert.deepEqual(getAggregateCandidates(), []);
 });
 
-test('设置降级链后能读回，且排除自环与重复', () => {
+test('开启聚合模型后 group/auto 被识别为聚合模型', () => {
+    const config = setRoutingConfig({aggregateEnabled: true});
+    assert.equal(config.aggregateEnabled, true);
+    assert.equal(getAggregateModel(), 'group/auto');
+    assert.equal(isAggregateModelName('group/auto'), true);
+    assert.equal(isAggregateModelName('deepseek-v4'), false);
+    resetRoutingConfigCache();
+    assert.equal(isAggregateEnabled(), true);
+});
+
+test('候选链去重并过滤非法项，保持顺序', () => {
     const config = setRoutingConfig({
-        modelFallbackChains: {
-            'deepseek-v4-pro': ['deepseek-v4', 'deepseek-v4', 'deepseek-v4-pro', 'deepseek-v3']
-        }
+        aggregateCandidates: [
+            {account: 'a.json', model: 'deepseek-v4'},
+            {account: 'a.json', model: 'deepseek-v4'},
+            {account: 'b.json', model: 'deepseek-v4'},
+            {account: '', model: 'deepseek-v4'},
+            {account: 'c.json', model: ''},
+            null
+        ]
     });
-    assert.deepEqual(config.modelFallbackChains['deepseek-v4-pro'], ['deepseek-v4', 'deepseek-v3']);
+    assert.deepEqual(config.aggregateCandidates, [
+        {account: 'a.json', model: 'deepseek-v4'},
+        {account: 'b.json', model: 'deepseek-v4'}
+    ]);
     resetRoutingConfigCache();
-    assert.deepEqual(getModelFallbackChain('deepseek-v4-pro'), ['deepseek-v4', 'deepseek-v3']);
-    assert.deepEqual(getModelFallbackChain('unknown-model'), []);
+    assert.deepEqual(getAggregateCandidates(), [
+        {account: 'a.json', model: 'deepseek-v4'},
+        {account: 'b.json', model: 'deepseek-v4'}
+    ]);
 });
 
-test('fallbackPreferExpiring 可关闭并可读回', () => {
-    setRoutingConfig({fallbackPreferExpiring: false});
+test('局部更新候选链不影响已开启的聚合开关', () => {
+    setRoutingConfig({aggregateEnabled: true, aggregateCandidates: [{account: 'a.json', model: 'm1'}]});
+    setRoutingConfig({aggregateCandidates: [{account: 'b.json', model: 'm2'}]});
     resetRoutingConfigCache();
-    assert.equal(isFallbackPreferExpiringEnabled(), false);
-    setRoutingConfig({fallbackPreferExpiring: true});
-    resetRoutingConfigCache();
-    assert.equal(isFallbackPreferExpiringEnabled(), true);
-});
-
-test('setModelFallbackChain 传空数组会删除该模型的降级链', () => {
-    setModelFallbackChain('glm-5', ['glm-4']);
-    assert.deepEqual(getModelFallbackChain('glm-5'), ['glm-4']);
-    setModelFallbackChain('glm-5', []);
-    resetRoutingConfigCache();
-    assert.deepEqual(getModelFallbackChain('glm-5'), []);
+    const config = getRoutingConfig();
+    assert.equal(config.aggregateEnabled, true);
+    assert.deepEqual(config.aggregateCandidates, [{account: 'b.json', model: 'm2'}]);
 });
 
 test('配置文件损坏时回退默认值且不抛异常', async () => {
     await writeFile(join(CODEBUDDY_CREDS_DIR, 'routing.json'), '{not valid json', 'utf8');
     resetRoutingConfigCache();
-    const config = getRoutingConfig();
-    assert.deepEqual(config, DEFAULT_ROUTING_CONFIG);
+    assert.deepEqual(getRoutingConfig(), DEFAULT_ROUTING_CONFIG);
 });

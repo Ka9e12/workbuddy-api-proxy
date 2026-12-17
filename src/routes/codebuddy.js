@@ -35,10 +35,9 @@ import {
 } from '../services/codebuddy/auth.js';
 import {classifyStreamOutcome} from '../services/codebuddy/stream-outcome.js';
 import {shouldFailover, resolveMaxAttempts, resolveFailoverDelay, DEFAULT_MAX_ATTEMPTS, DEFAULT_FAILOVER_DELAY_MS} from '../services/codebuddy/failover.js';
-import {getModelFallbackChain, isFallbackPreferExpiringEnabled} from '../services/codebuddy/routing-config.js';
-import {getPreferredFallbackUserIds} from '../services/codebuddy/billing.js';
+import {isAggregateModelName, getAggregateCandidates, isAggregateEnabled, getAggregateModel} from '../services/codebuddy/routing-config.js';
 import {pickScopedModelTargets, mergeModelResults, mapCodebuddyModelName} from '../services/codebuddy/model-scope.js';
-import {modelPermissionStore} from '../services/codebuddy/model-permissions.js';
+import {modelPermissionStore, isUnavailableKind} from '../services/codebuddy/model-permissions.js';
 import {credentialStore} from '../services/codebuddy/credential-store.js';
 import {parseUsageQuota} from '../services/codebuddy/quota-window.js';
 import {BLOCKED_DOMAINS, getCodebuddyBaseUrl} from '../services/codebuddy/config.js';
@@ -330,9 +329,7 @@ function getCredentialOrFail(opts = {}) {
     const credential = getCredential({
         ...rest,
         allowedFilenames: scopeOf(req),
-        affinityScope: affinityScopeOf(req),
-        // 兜底选号（全池冷却时）优先「最近作废积分包」所属账号，通用规则不写死站点/模型
-        preferredFallbackKeys: isFallbackPreferExpiringEnabled() ? getPreferredFallbackUserIds() : undefined
+        affinityScope: affinityScopeOf(req)
     });
     if (!credential) {
         return {error: {status: 503, message: 'No available credentials'}};
@@ -396,6 +393,96 @@ function hasOtherSiteCredential(req, model, excludeIndexes = [], failedSite = ''
 }
 
 /**
+ * 从聚合候选里解析出当前可用的「账号×模型」组合
+ *
+ * 聚合路由按用户拖好的顺序依次尝试，不走账号池的轮转/粘性：
+ * 跳过不在 Key 作用域内、禁用、过期、账号/模型冷却、以及已知无权限的组合。
+ * @param {Object} req
+ * @param {{account: string, model: string}} candidate
+ * @returns {{index: number, credential: Object, account: string, model: string}|null}
+ */
+function resolveAggregateCandidate(req, candidate) {
+    const tm = credentialStore.getTokenManager();
+    const allowed = scopeOf(req);
+    const allowedSet = allowed === null || allowed === undefined ? null : new Set(allowed.map(String));
+    const account = String(candidate?.account || '').split(/[\\/]/).pop();
+    const model = String(candidate?.model || '').trim();
+    if (!account || !model) return null;
+    if (allowedSet !== null && !allowedSet.has(account)) return null;
+    const index = tm.credentials.findIndex(
+        (c) => String(c.filePath || '').split(/[\\/]/).pop() === account
+    );
+    if (index < 0) return null;
+    const entry = tm.credentials[index];
+    if (tm.disabledIndexes.includes(index)) return null;
+    if (tm.isRateLimited(index)) return null;
+    if (tm.isModelCooled(index, model)) return null;
+    if (tm.isTokenExpired(entry.data)) return null;
+    const verdict = modelPermissionStore.isBlocked(account, model);
+    if (verdict.blocked && isUnavailableKind(verdict.kind)) return null;
+    return {index, credential: entry.data, account, model};
+}
+
+/**
+ * 按顺序尝试聚合候选（账号×模型），一个不行就切下一个
+ * @param {Object} params
+ * @param {Object} params.req
+ * @param {string[]} params.candidates
+ * @param {Function} params.send
+ * @param {Function} [params.onFailure]
+ * @param {number} params.retryDelayMs
+ */
+async function requestAggregateChain({req, candidates, send, onFailure, retryDelayMs}) {
+    let lastError = null;
+    let lastCredential = null;
+    let lastMeta = {};
+    let globalAttempt = 0;
+    const tried = new Set();
+
+    for (const candidate of candidates) {
+        const resolved = resolveAggregateCandidate(req, candidate);
+        if (!resolved) continue;
+        const key = `${resolved.account}\u0000${resolved.model}`;
+        if (tried.has(key)) continue;
+        tried.add(key);
+
+        const meta = {
+            attempt: globalAttempt,
+            modelAttempt: globalAttempt,
+            isRetry: globalAttempt > 0,
+            model: resolved.model,
+            account: resolved.account,
+            aggregate: true
+        };
+        globalAttempt++;
+
+        try {
+            const response = await send(resolved.credential, meta);
+            return {response, credential: resolved.credential, credIndex: resolved.index, meta};
+        } catch (error) {
+            lastError = error;
+            lastCredential = resolved.credential;
+            lastMeta = meta;
+            if (onFailure) onFailure(error, resolved.index, resolved.model);
+            // 请求体不合法这类错误换谁都一样，直接抛；其余顺延到下一个候选
+            if (!shouldFailover(error, {otherSiteAvailable: true})) throw error;
+            logger.warn(
+                `[CodeBuddy] 聚合候选失败，切换下一个（${resolved.account} / ${resolved.model}）：` +
+                    `${error.message?.slice(0, 120) || error}`
+            );
+            if (retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        }
+    }
+
+    if (lastError) throw lastError;
+    throw Object.assign(new Error('No available aggregate candidates'), {
+        status: 503,
+        credential: lastCredential,
+        meta: lastMeta
+    });
+}
+
+/**
  * 在同一请求内获取上游响应，失败时换号重试
  *
  * 为什么放在这里做：换号只发生在客户端下一次请求上，而客户端每次重试都要重新
@@ -410,112 +497,80 @@ function hasOtherSiteCredential(req, model, excludeIndexes = [], failedSite = ''
  * @param {string} [params.sessionKey]
  * @param {string} [params.model]
  * @param {Function} params.send - (credential, meta) => Promise<response>
- *        meta.model 为本次尝试实际使用的模型（可能因降级链切换），调用方据此重建 payload
+ *        meta.model 为本次尝试实际使用的模型（聚合路由时为候选模型），调用方据此重建 payload
  * @param {Function} [params.onFailure] - (error, credIndex, model) => void，用于归因冷却
- * @param {string[]} [params.fallbackModels] - 额外的模型降级顺序；省略时从路由配置读取
  * @returns {Promise<{response: Object, credential: Object, credIndex: number, meta: Object}>}
  */
-async function requestWithFailover({req, sessionKey, model, send, onFailure, fallbackModels}) {
-    const configuredChain = Array.isArray(fallbackModels) ? fallbackModels : getModelFallbackChain(model);
-    const modelChain = [];
-    for (const m of [model, ...configuredChain]) {
-        const name = String(m ?? '').trim();
-        if (name && !modelChain.includes(name)) modelChain.push(name);
-    }
-    if (modelChain.length === 0) modelChain.push(model);
-
+async function requestWithFailover({req, sessionKey, model, send, onFailure}) {
     const retryDelayMs = resolveFailoverDelay(
         intEnv('CODEBUDDY_FAILOVER_DELAY_MS', {default: DEFAULT_FAILOVER_DELAY_MS, min: 0, max: 60000})
     );
     const configuredMaxAttempts = intEnv('CODEBUDDY_FAILOVER_ATTEMPTS', {default: undefined, min: 1, max: 1000});
 
+    // 聚合模型：按用户排好的「账号×模型」顺序依次尝试
+    if (isAggregateModelName(model)) {
+        return requestAggregateChain({
+            req,
+            candidates: getAggregateCandidates(),
+            send,
+            onFailure,
+            retryDelayMs
+        });
+    }
+
+    const maxAttempts = resolveMaxAttempts(countUsableCredentials(req, model), configuredMaxAttempts);
+    const triedIndexes = [];
     let lastError = null;
     let lastCredential = null;
-    let lastCredIndex = -1;
     let lastMeta = {};
-    let globalAttempt = 0;
 
-    for (let modelIdx = 0; modelIdx < modelChain.length; modelIdx++) {
-        const currentModel = modelChain[modelIdx];
-        const hasNextModel = modelIdx + 1 < modelChain.length;
-        const maxAttempts = resolveMaxAttempts(countUsableCredentials(req, currentModel), configuredMaxAttempts);
-        const triedIndexes = [];
-        let modelError = null;
-        let switchModel = false;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const authResult = getCredentialOrFail({
+            req,
+            sessionKey,
+            model,
+            // 第一次不排除任何号；重试时排除已试过的，并优先换站点
+            excludeIndexes: triedIndexes.length > 0 ? triedIndexes : undefined,
+            preferDifferentSite: triedIndexes.length > 0
+        });
 
-        for (let attempt = 0; attempt < maxAttempts; attempt++) {
-            const authResult = getCredentialOrFail({
-                req,
-                sessionKey,
-                model: currentModel,
-                // 第一次不排除任何号；重试时排除已试过的，并优先换站点
-                excludeIndexes: triedIndexes.length > 0 ? triedIndexes : undefined,
-                preferDifferentSite: triedIndexes.length > 0
-            });
-
-            if (authResult.error) {
-                // 当前模型没有可用号了：配置了降级链就切下一个模型
-                if (hasNextModel) {
-                    switchModel = true;
-                    break;
-                }
-                // 没有更多模型：如果之前失败过，把上游错误回给客户端（更能说明问题）；
-                // 否则报"无可用凭证"
-                if (modelError || lastError) break;
-                throw Object.assign(new Error(authResult.error.message), {status: authResult.error.status});
-            }
-
-            const credential = authResult.credential;
-            const credIndex = indexOfCredential(credential);
-            const meta = {attempt: globalAttempt, modelAttempt: attempt, isRetry: globalAttempt > 0, model: currentModel};
-            globalAttempt++;
-
-            try {
-                const response = await send(credential, meta);
-                return {response, credential, credIndex, meta};
-            } catch (error) {
-                lastError = error;
-                lastCredential = credential;
-                lastCredIndex = credIndex;
-                lastMeta = meta;
-                modelError = error;
-
-                // 先归因：让冷却/熔断照常生效，下一次选号就不会再挑它
-                if (onFailure) onFailure(error, credIndex, currentModel);
-
-                if (credIndex >= 0) triedIndexes.push(credIndex);
-
-                const moreAttemptsLeft = attempt + 1 < maxAttempts;
-                const failedSite = credIndex >= 0 ? credentialStore.getTokenManager()._siteOf(credIndex) : '';
-                const otherSiteAvailable = hasOtherSiteCredential(req, currentModel, triedIndexes, failedSite);
-                const canRetryAccount = shouldFailover(error, {otherSiteAvailable});
-                // 非账号级错误：换号、换模型都不会成功，直接抛
-                if (!canRetryAccount) throw error;
-                if (!moreAttemptsLeft) {
-                    // 当前模型的账号已全部试完：配置了降级链就切下一个模型（重置已试账号）
-                    if (hasNextModel) {
-                        switchModel = true;
-                        break;
-                    }
-                    throw error;
-                }
-
-                logger.warn(
-                    `[CodeBuddy] 请求失败，换号重试（模型 ${currentModel}，第 ${attempt + 2}/${maxAttempts} 次）：` +
-                        `${error.message?.slice(0, 120) || error}`
-                );
-
-                // 换号之间留出间隔：连续换号猛撞上游只会触发更多 429/11128
-                if (retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-            }
+        if (authResult.error) {
+            if (lastError) break;
+            throw Object.assign(new Error(authResult.error.message), {status: authResult.error.status});
         }
 
-        if (switchModel && hasNextModel) {
-            logger.warn(`[CodeBuddy] 模型 ${currentModel} 所有账号失败，切换到降级模型 ${modelChain[modelIdx + 1]}`);
-            continue;
+        const credential = authResult.credential;
+        const credIndex = indexOfCredential(credential);
+        const meta = {attempt, modelAttempt: attempt, isRetry: attempt > 0, model};
+        try {
+            const response = await send(credential, meta);
+            return {response, credential, credIndex, meta};
+        } catch (error) {
+            lastError = error;
+            lastCredential = credential;
+            lastMeta = meta;
+
+            // 先归因：让冷却/熔断照常生效，下一次选号就不会再挑它
+            if (onFailure) onFailure(error, credIndex, model);
+
+            if (credIndex >= 0) triedIndexes.push(credIndex);
+
+            const moreAttemptsLeft = attempt + 1 < maxAttempts;
+            const failedSite = credIndex >= 0 ? credentialStore.getTokenManager()._siteOf(credIndex) : '';
+            const otherSiteAvailable = hasOtherSiteCredential(req, model, triedIndexes, failedSite);
+            const canRetryAccount = shouldFailover(error, {otherSiteAvailable});
+            // 非账号级错误：换号也不会成功，直接抛
+            if (!canRetryAccount) throw error;
+            if (!moreAttemptsLeft) throw error;
+
+            logger.warn(
+                `[CodeBuddy] 请求失败，换号重试（模型 ${model}，第 ${attempt + 2}/${maxAttempts} 次）：` +
+                    `${error.message?.slice(0, 120) || error}`
+            );
+
+            // 换号之间留出间隔：连续换号猛撞上游只会触发更多 429/11128
+            if (retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
         }
-        if (modelError) throw modelError;
-        if (lastError) break;
     }
 
     // 重试中把号用光了：抛最后一次的错误
@@ -751,7 +806,8 @@ async function handleOpenAIModels(req, res) {
             sendOpenAIError(res, 503, 'No available credentials for this API key', 'api_error');
             return;
         }
-        if (models.length === 0) {
+        const aggregateModel = isAggregateEnabled() ? getAggregateModel() : null;
+        if (models.length === 0 && !aggregateModel) {
             sendOpenAIError(res, 503, 'No available models for this API key', 'api_error');
             return;
         }
@@ -762,15 +818,27 @@ async function handleOpenAIModels(req, res) {
             );
         }
 
+        const data = models.map((model) => ({
+            id: model.id,
+            object: 'model',
+            created: Math.floor(Date.now() / 1000),
+            owned_by: model.vendor || 'codebuddy'
+        }));
+        // 聚合模型：开启后作为额外模型出现在列表里，选中它按「账号×模型」顺序链依次尝试
+        if (aggregateModel && !data.some((m) => m.id === aggregateModel)) {
+            data.push({
+                id: aggregateModel,
+                object: 'model',
+                created: Math.floor(Date.now() / 1000),
+                owned_by: 'codebuddy',
+                name: 'Auto (Aggregate)'
+            });
+        }
+
         // 返回 OpenAI 格式
         sendJson(res, 200, {
             object: 'list',
-            data: models.map((model) => ({
-                id: model.id,
-                object: 'model',
-                created: Math.floor(Date.now() / 1000),
-                owned_by: model.vendor || 'codebuddy'
-            }))
+            data
         });
     } catch (error) {
         logger.error('Failed to get OpenAI models:', error);
@@ -1157,7 +1225,8 @@ async function handleAnthropicModels(req, res) {
             sendAnthropicError(res, 503, 'No available credentials for this API key');
             return;
         }
-        if (models.length === 0) {
+        const aggregateModel = isAggregateEnabled() ? getAggregateModel() : null;
+        if (models.length === 0 && !aggregateModel) {
             sendAnthropicError(res, 503, 'No available models for this API key');
             return;
         }
@@ -1168,15 +1237,27 @@ async function handleAnthropicModels(req, res) {
             );
         }
 
-        sendJson(res, 200, {
-            data: models.map((model) => ({
-                id: model.id,
+        const data = models.map((model) => ({
+            id: model.id,
+            object: 'model',
+            created: 0,
+            owned_by: model.vendor || 'codebuddy',
+            name: model.name,
+            capabilities: {}
+        }));
+        if (aggregateModel && !data.some((m) => m.id === aggregateModel)) {
+            data.push({
+                id: aggregateModel,
                 object: 'model',
                 created: 0,
-                owned_by: model.vendor || 'codebuddy',
-                name: model.name,
+                owned_by: 'codebuddy',
+                name: 'Auto (Aggregate)',
                 capabilities: {}
-            })),
+            });
+        }
+
+        sendJson(res, 200, {
+            data,
             object: 'list'
         });
     } catch (error) {

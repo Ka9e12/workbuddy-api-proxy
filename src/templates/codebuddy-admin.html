@@ -209,6 +209,19 @@
             .credential-item.dragging { opacity: 0.45; }
             .credential-item.drop-above { box-shadow: 0 -3px 0 #667eea; }
             .credential-item.drop-below { box-shadow: 0 3px 0 #667eea; }
+            .routing-chain-item {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                padding: 8px 12px;
+                border: 1px solid #e5e7eb;
+                border-radius: 8px;
+                margin-bottom: 6px;
+                background: #fff;
+            }
+            .routing-chain-item.dragging { opacity: 0.45; }
+            .routing-chain-item.drop-above { box-shadow: 0 -3px 0 #667eea; }
+            .routing-chain-item.drop-below { box-shadow: 0 3px 0 #667eea; }
             /* 优先级序号：一眼看出谁排第几 */
             .priority-rank {
                 display: inline-flex;
@@ -1486,27 +1499,29 @@
                 <div class="card">
                     <h2>路由策略</h2>
                     <p style="font-size:0.8rem;color:#6b7280;margin:-6px 0 12px;">
-                        模型降级链：每行一个「主模型: 降级模型1, 降级模型2」。主模型所有账号都失败后，按顺序切到下一个模型重试。
+                        开启聚合模型后，模型列表会出现 <code>group/auto</code>。客户端请求它时，按下方顺序依次尝试「账号 × 模型」，某个组合失败（冷却/无权限/上游报错）自动切到下一个。
                     </p>
                     <div class="config-row">
                         <div class="config-label">
-                            模型降级链
-                            <p>留空表示不降级，直接返回错误</p>
-                        </div>
-                        <div class="config-control">
-                            <textarea id="fallbackChainsInput" rows="4" placeholder="deepseek-v4-pro: deepseek-v4, deepseek-v3"
-                                style="width:420px;max-width:100%;font-family:monospace;font-size:0.85rem;padding:8px;border:1px solid #d1d5db;border-radius:6px;"></textarea>
-                        </div>
-                    </div>
-                    <div class="config-row">
-                        <div class="config-label">
-                            兜底优先最近作废积分包
-                            <p>全池冷却时，优先选「最近作废积分包」所属账号，减少积分浪费</p>
+                            启用聚合模型
+                            <p>关闭后 <code>group/auto</code> 不出现在模型列表，也不接受聚合路由</p>
                         </div>
                         <div class="config-control">
                             <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;">
-                                <input type="checkbox" id="fallbackPreferExpiringInput" style="margin:0;"> 启用
+                                <input type="checkbox" id="aggregateEnabledInput" style="margin:0;"> 启用
                             </label>
+                        </div>
+                    </div>
+                    <div class="config-row" style="display:block;">
+                        <div class="config-label" style="margin-bottom:8px;">
+                            候选顺序链
+                            <p>按住 ⠿ 拖动调整尝试顺序；排在前面的「账号 × 模型」优先尝试</p>
+                        </div>
+                        <div id="routingChainList"><div class="empty-state"><p>加载中...</p></div></div>
+                        <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap;">
+                            <select id="routingAddAccount" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
+                            <select id="routingAddModel" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
+                            <button class="btn btn-secondary btn-small" onclick="addRoutingCandidate()">+ 添加候选</button>
                         </div>
                     </div>
                     <button class="btn btn-primary btn-small" onclick="saveRoutingConfig()">保存路由策略</button>
@@ -2165,42 +2180,193 @@
                 }
             }
 
+            /** 聚合路由候选链（账号文件名 × 模型名），面板本地顺序 */
+            let routingChain = [];
+            /** 聚合候选池：账号 → 可用模型（来自 /routing/candidates） */
+            let routingAccounts = [];
+            let routingDragKey = null;
+
             async function loadRoutingConfig() {
                 try {
                     const response = await fetch(API_BASE + '/routing');
                     const data = await response.json();
                     const config = data.config || {};
-                    const chains = config.modelFallbackChains || {};
-                    const text = Object.entries(chains)
-                        .map(([from, to]) => from + ': ' + (Array.isArray(to) ? to.join(', ') : ''))
-                        .join('\n');
-                    const chainsEl = document.getElementById('fallbackChainsInput');
-                    if (chainsEl) chainsEl.value = text;
-                    const preferEl = document.getElementById('fallbackPreferExpiringInput');
-                    if (preferEl) preferEl.checked = config.fallbackPreferExpiring !== false;
+                    const enabledEl = document.getElementById('aggregateEnabledInput');
+                    if (enabledEl) enabledEl.checked = config.aggregateEnabled === true;
+                    routingChain = Array.isArray(config.aggregateCandidates)
+                        ? config.aggregateCandidates.map((c) => ({account: String(c.account || ''), model: String(c.model || '')}))
+                        : [];
+                    renderRoutingChain();
+                    loadRoutingCandidates();
                 } catch (error) {
                     showToast('加载路由策略失败: ' + error.message, 'error');
                 }
             }
 
-            async function saveRoutingConfig() {
-                const raw = document.getElementById('fallbackChainsInput').value || '';
-                const modelFallbackChains = {};
-                for (const line of raw.split('\n')) {
-                    const trimmed = line.trim();
-                    if (!trimmed) continue;
-                    const idx = trimmed.indexOf(':');
-                    if (idx <= 0) continue;
-                    const from = trimmed.slice(0, idx).trim();
-                    const to = trimmed.slice(idx + 1).split(',').map((s) => s.trim()).filter(Boolean);
-                    if (from && to.length > 0) modelFallbackChains[from] = to;
+            async function loadRoutingCandidates() {
+                const listEl = document.getElementById('routingChainList');
+                try {
+                    const response = await fetch(API_BASE + '/routing/candidates');
+                    const data = await response.json();
+                    routingAccounts = Array.isArray(data.accounts) ? data.accounts : [];
+                    renderRoutingAccountSelect();
+                    // 账号展示名/可用模型到位后重画一次链，让 label 从文件名换成邮箱
+                    renderRoutingChain();
+                } catch (error) {
+                    // 候选池拉取失败不影响已保存链的展示
+                    if (listEl && routingChain.length === 0) {
+                        listEl.innerHTML = '<div class="empty-state"><p>候选池加载失败: ' + escapeHtml(error.message) + '</p></div>';
+                    }
                 }
-                const fallbackPreferExpiring = document.getElementById('fallbackPreferExpiringInput').checked;
+            }
+
+            function routingAccountLabel(acc) {
+                const name = acc.email || acc.name || acc.account || '';
+                const site = acc.realm === 'intl' ? '国际站' : acc.realm === 'cn' ? '国内站' : (acc.realm || '');
+                return name + (site ? ' · ' + site : '') + (acc.disabled ? '（已禁用）' : '');
+            }
+
+            function renderRoutingAccountSelect() {
+                const accSel = document.getElementById('routingAddAccount');
+                const modelSel = document.getElementById('routingAddModel');
+                if (!accSel || !modelSel) return;
+                accSel.innerHTML = routingAccounts.length
+                    ? routingAccounts.map((acc, i) => '<option value="' + i + '">' + escapeHtml(routingAccountLabel(acc)) + '</option>').join('')
+                    : '<option value="">（暂无账号）</option>';
+                accSel.onchange = () => renderRoutingModelSelect();
+                renderRoutingModelSelect();
+            }
+
+            function renderRoutingModelSelect() {
+                const accSel = document.getElementById('routingAddAccount');
+                const modelSel = document.getElementById('routingAddModel');
+                if (!accSel || !modelSel) return;
+                const acc = routingAccounts[Number(accSel.value)];
+                const models = acc && Array.isArray(acc.models) ? acc.models : [];
+                modelSel.innerHTML = models.length
+                    ? models.map((m) =>
+                          '<option value="' + escapeHtml(m.id) + '"' + (m.blocked ? ' disabled' : '') + '>' +
+                          escapeHtml(m.id) + (m.blocked ? '（不可用）' : '') + '</option>'
+                      ).join('')
+                    : '<option value="">（暂无模型）</option>';
+            }
+
+            function routingKeyOf(item) {
+                return item.account + '\u0000' + item.model;
+            }
+
+            function renderRoutingChain() {
+                const listEl = document.getElementById('routingChainList');
+                if (!listEl) return;
+                if (routingChain.length === 0) {
+                    listEl.innerHTML = '<div class="empty-state"><p>暂无候选，从下方选择「账号 × 模型」添加</p></div>';
+                    return;
+                }
+                // 账号文件名 → 展示名
+                const nameMap = new Map();
+                for (const acc of routingAccounts) {
+                    if (acc.account) nameMap.set(acc.account, routingAccountLabel(acc));
+                }
+                listEl.innerHTML = routingChain.map((item, idx) => {
+                    const display = nameMap.get(item.account) || item.account;
+                    const key = escapeHtml(routingKeyOf(item));
+                    return '<div class="routing-chain-item" data-key="' + key + '" data-index="' + idx + '">' +
+                        '<span class="drag-handle" draggable="true" title="按住拖动调整顺序">⠿</span>' +
+                        '<span class="priority-rank' + (idx === 0 ? ' top' : '') + '">' + (idx + 1) + '</span>' +
+                        '<span style="flex:1;min-width:0;font-size:0.85rem;word-break:break-all;">' +
+                        escapeHtml(display) + ' <code style="margin-left:6px;background:#f1f5f9;padding:1px 6px;border-radius:4px;">' +
+                        escapeHtml(item.model) + '</code></span>' +
+                        '<button class="btn btn-danger btn-small" onclick="removeRoutingCandidate(' + idx + ')">移除</button>' +
+                        '</div>';
+                }).join('');
+                bindRoutingChainDragSort(listEl);
+            }
+
+            function bindRoutingChainDragSort(listEl) {
+                if (listEl.dataset.dragBound === '1') return;
+                listEl.dataset.dragBound = '1';
+                const clearMarks = () => {
+                    listEl.querySelectorAll('.drop-above, .drop-below').forEach((el) => el.classList.remove('drop-above', 'drop-below'));
+                };
+                listEl.addEventListener('dragstart', (ev) => {
+                    const item = ev.target.closest('.routing-chain-item');
+                    if (!item) {
+                        ev.preventDefault();
+                        return;
+                    }
+                    routingDragKey = item.dataset.key;
+                    item.classList.add('dragging');
+                    ev.dataTransfer.effectAllowed = 'move';
+                    ev.dataTransfer.setData('text/plain', routingDragKey);
+                });
+                listEl.addEventListener('dragover', (ev) => {
+                    if (!routingDragKey) return;
+                    ev.preventDefault();
+                    ev.dataTransfer.dropEffect = 'move';
+                    const item = ev.target.closest('.routing-chain-item');
+                    clearMarks();
+                    if (!item || item.dataset.key === routingDragKey) return;
+                    const rect = item.getBoundingClientRect();
+                    item.classList.add(ev.clientY < rect.top + rect.height / 2 ? 'drop-above' : 'drop-below');
+                });
+                listEl.addEventListener('drop', (ev) => {
+                    if (!routingDragKey) return;
+                    ev.preventDefault();
+                    const target = ev.target.closest('.routing-chain-item');
+                    clearMarks();
+                    if (!target || target.dataset.key === routingDragKey) return;
+                    const insertBefore = ev.clientY < target.getBoundingClientRect().top + target.getBoundingClientRect().height / 2;
+                    const from = routingChain.findIndex((c) => routingKeyOf(c) === routingDragKey);
+                    if (from < 0) return;
+                    const [moved] = routingChain.splice(from, 1);
+                    let to = routingChain.findIndex((c) => routingKeyOf(c) === target.dataset.key);
+                    if (to < 0) to = routingChain.length;
+                    routingChain.splice(insertBefore ? to : to + 1, 0, moved);
+                    renderRoutingChain();
+                    saveRoutingConfig();
+                });
+                listEl.addEventListener('dragend', () => {
+                    routingDragKey = null;
+                    clearMarks();
+                    listEl.querySelectorAll('.dragging').forEach((el) => el.classList.remove('dragging'));
+                });
+            }
+
+            function addRoutingCandidate() {
+                const accSel = document.getElementById('routingAddAccount');
+                const modelSel = document.getElementById('routingAddModel');
+                if (!accSel || !modelSel) return;
+                const acc = routingAccounts[Number(accSel.value)];
+                const model = modelSel.value;
+                if (!acc || !acc.account || !model) {
+                    showToast('请选择账号和模型', 'error');
+                    return;
+                }
+                const candidate = {account: acc.account, model};
+                const key = routingKeyOf(candidate);
+                if (routingChain.some((c) => routingKeyOf(c) === key)) {
+                    showToast('该「账号 × 模型」已在链中', 'error');
+                    return;
+                }
+                routingChain.push(candidate);
+                renderRoutingChain();
+            }
+
+            function removeRoutingCandidate(idx) {
+                if (!Number.isInteger(idx) || idx < 0 || idx >= routingChain.length) return;
+                routingChain.splice(idx, 1);
+                renderRoutingChain();
+            }
+
+            async function saveRoutingConfig() {
+                const enabledEl = document.getElementById('aggregateEnabledInput');
+                const aggregateEnabled = enabledEl ? enabledEl.checked : false;
+                const aggregateCandidates = routingChain.map((c) => ({account: c.account, model: c.model}));
                 try {
                     const response = await fetch(API_BASE + '/routing', {
                         method: 'POST',
                         headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify({modelFallbackChains, fallbackPreferExpiring})
+                        body: JSON.stringify({aggregateEnabled, aggregateCandidates})
                     });
                     const data = await response.json();
                     if (response.ok) showToast(data.message || '路由策略已保存');

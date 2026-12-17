@@ -253,27 +253,6 @@ function loadBillingState() {
 }
 
 /**
- * 按「最近作废积分包」给账号排序：soonestExpiry 越早到期的账号越靠前
- *
- * 通用规则：不绑定站点或模型，直接复用积分快照里 summarizePackages 算出的
- * soonestExpiry；已过期或无快照的账号不参与排序。
- * @param {number} [now=Date.now()]
- * @returns {string[]} 按到期时间升序的 user_id 列表
- */
-export function getPreferredFallbackUserIds(now = Date.now()) {
-    const state = loadBillingState();
-    const items = [];
-    for (const [userId, rec] of Object.entries(state)) {
-        if (!rec || typeof rec !== 'object') continue;
-        const at = Number(rec.soonestExpiry?.at);
-        if (!Number.isFinite(at) || at <= now) continue;
-        items.push({userId, at});
-    }
-    items.sort((a, b) => a.at - b.at);
-    return items.map((item) => item.userId);
-}
-
-/**
  * 保存签到/积分状态文件（按 user_id 记录）
  * 清理旧版定时签到方案遗留的 autoCheckinEnabled/checkinTime 字段，
  * 保留 autoCheckinOnStartup（启动自动签到开关）

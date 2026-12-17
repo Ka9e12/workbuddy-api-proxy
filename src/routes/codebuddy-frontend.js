@@ -341,6 +341,58 @@ function readJsonBody(req) {
 }
 
 /**
+ * 聚合候选池：每个凭证 × 该账号可用模型，供路由策略面板拖拽排序
+ *
+ * GET /codebuddyFE/routing/candidates
+ * 返回 {accounts: [{index, account, email, name, baseUrl, realm, disabled, models: [{id, name, vendor, blocked, blockedReason, blockedKind, quotaNote}]}]}
+ */
+async function handleRoutingCandidates(req, res) {
+    const tm = credentialStore.getTokenManager();
+    const accounts = [];
+    const tasks = tm.credentials.map(async (entry, index) => {
+        const account = String(entry.filePath || '').split(/[\\/]/).pop();
+        const data = entry.data || {};
+        const baseUrl = getCodebuddyBaseUrl(data.base_url);
+        const realm = realmKeyOf(data.base_url);
+        const item = {
+            index,
+            account,
+            email: data.user_info?.email || data.email || '',
+            name: data.user_info?.name || data.name || '',
+            baseUrl,
+            realm,
+            disabled: tm.disabledIndexes.includes(index),
+            models: [],
+            error: null
+        };
+        try {
+            const result = await getModels(data);
+            const blockedMap = modelPermissionStore.blockedFor(account);
+            item.models = (result?.data || [])
+                .filter((m) => m && typeof m.id === 'string' && m.id)
+                .map((m) => {
+                    const blocked = blockedMap.get(m.id);
+                    return {
+                        id: m.id,
+                        name: m.name || m.id,
+                        vendor: m.vendor || 'others',
+                        blocked: Boolean(blocked) && isUnavailableKind(blocked.kind),
+                        blockedReason: blocked?.reason || '',
+                        blockedKind: blocked?.kind || null,
+                        quotaNote: blocked?.kind === 'quota' ? blocked.reason : ''
+                    };
+                })
+                .sort((a, b) => Number(a.blocked) - Number(b.blocked) || a.id.localeCompare(b.id));
+        } catch (error) {
+            item.error = error.message;
+        }
+        return item;
+    });
+    accounts.push(...(await Promise.all(tasks)));
+    sendJson(res, 200, {accounts});
+}
+
+/**
  * 返回某个账号可测试的模型清单（只读，不消耗积分）
  *
  * 弹窗打开时先调这个让用户勾选，再按勾选结果发起探测。
@@ -1261,7 +1313,7 @@ export async function routeCodebuddyFrontend(req, res) {
         return handleCredentials(req, res, 'reset-ratelimit');
     }
 
-    // 路由策略（模型降级链 / 兜底偏好）
+    // 路由策略（聚合模型开关 + 候选顺序链）
     if (pathname === '/codebuddyFE/routing' && method === 'GET') {
         return sendJson(res, 200, {config: getRoutingConfig()});
     }
@@ -1269,14 +1321,19 @@ export async function routeCodebuddyFrontend(req, res) {
         try {
             const body = await readJsonBody(req);
             const patch = {};
-            if (body.modelFallbackChains !== undefined) patch.modelFallbackChains = body.modelFallbackChains;
-            if (body.fallbackPreferExpiring !== undefined) patch.fallbackPreferExpiring = body.fallbackPreferExpiring !== false;
+            if (body.aggregateEnabled !== undefined) patch.aggregateEnabled = body.aggregateEnabled === true;
+            if (body.aggregateCandidates !== undefined) patch.aggregateCandidates = body.aggregateCandidates;
+            if (body.aggregateModel !== undefined) patch.aggregateModel = body.aggregateModel;
             const config = setRoutingConfig(patch);
             return sendJson(res, 200, {message: '路由策略已保存', config});
         } catch (error) {
             logger.error('保存路由策略失败:', error);
             return sendJson(res, 500, {error: error.message});
         }
+    }
+    // 聚合候选池：所有账号 × 可用模型（带权限标记），面板拖拽排序用
+    if (pathname === '/codebuddyFE/routing/candidates' && method === 'GET') {
+        return handleRoutingCandidates(req, res);
     }
     // 模型可用性探测（SSE 逐条返回，见 handleTestCredentialModels）
     if (pathname === '/codebuddyFE/credentials/models' && method === 'GET') {
