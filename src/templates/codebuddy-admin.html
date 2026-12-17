@@ -222,6 +222,38 @@
             .routing-chain-item.dragging { opacity: 0.45; }
             .routing-chain-item.drop-above { box-shadow: 0 -3px 0 #667eea; }
             .routing-chain-item.drop-below { box-shadow: 0 3px 0 #667eea; }
+            /* 添加候选的加号：独立成正方形，SVG 十字用 flex 精确居中，
+               不依赖字体基线，避免 + 字形视觉上偏离方框中心。 */
+            .routing-add-toggle {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 32px;
+                height: 32px;
+                padding: 0;
+                border: 1px dashed #cbd5e1;
+                border-radius: 8px;
+                background: #fff;
+                color: #6b7280;
+                cursor: pointer;
+                transition: background 0.2s, border-color 0.2s, color 0.2s;
+            }
+            .routing-add-toggle:hover {
+                border-color: #667eea;
+                color: #667eea;
+                background: #eef2ff;
+            }
+            .routing-add-toggle[aria-expanded="true"] {
+                border-style: solid;
+                border-color: #667eea;
+                color: #667eea;
+                background: #eef2ff;
+            }
+            .routing-add-toggle svg {
+                display: block;
+                transition: transform 0.2s;
+            }
+            .routing-add-toggle[aria-expanded="true"] svg { transform: rotate(45deg); }
             /* 优先级序号：一眼看出谁排第几 */
             .priority-rank {
                 display: inline-flex;
@@ -1607,7 +1639,7 @@
                         </div>
                         <div id="routingChainList"><div class="empty-state"><p>加载中...</p></div></div>
                         <div style="margin-top:10px;">
-                            <button type="button" id="routingAddToggle" class="btn btn-secondary btn-small" style="width:32px;height:32px;padding:0;font-size:1.15rem;line-height:1;" onclick="toggleRoutingAddForm()" title="添加候选" aria-label="添加候选" aria-expanded="false">+</button>
+                            <button type="button" id="routingAddToggle" class="routing-add-toggle" onclick="toggleRoutingAddForm()" title="添加候选" aria-label="添加候选" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 2.5v9M2.5 7h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
                             <div id="routingAddForm" style="display:none;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap;">
                                 <select id="routingAddAccount" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
                                 <select id="routingAddModel" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
