@@ -10,12 +10,8 @@ import {readFileSync} from 'fs';
 import {join} from 'path';
 import {WebSocketServer} from 'ws';
 import logger from './utils/logger.js';
-import {routeCopilotRequest, handleCopilotResponsesWS} from './routes/copilot.js';
-import {routeCopilotFrontend} from './routes/copilot-frontend.js';
 import {routeCodebuddyRequest, handleCodebuddyResponsesWS} from './routes/codebuddy.js';
 import {routeCodebuddyFrontend} from './routes/codebuddy-frontend.js';
-import {routeRelayRequest, handleRelayResponsesWS} from './routes/relay.js';
-import {routeRelayFrontend} from './routes/relay-frontend.js';
 import {
     serveLoginPage,
     getPublicKeyEndpoint,
@@ -26,13 +22,9 @@ import {
     requireAdminAuth,
     requireGatewayAuth
 } from './services/gateway/admin-auth.js';
-import {isGatewayAuthEnabled, resolveGatewayKey, reloadGatewayApiKeys, isAdminAuthEnabled, reloadAdminCredentials, reloadAdminCredentialsFromSync} from './services/gateway/auth.js';
+import {isGatewayAuthEnabled, resolveGatewayKey, reloadGatewayApiKeys, reloadAdminCredentials, reloadAdminCredentialsFromSync} from './services/gateway/auth.js';
 import {reloadSessionEpoch} from './services/gateway/session.js';
-import {copilotState} from './services/copilot/state.js';
-import {copilotStore} from './services/copilot/copilot-store.js';
-import {isAuthenticated} from './services/copilot/auth.js';
 import {credentialStore} from './services/codebuddy/credential-store.js';
-import {relayStore} from './services/relay/relay-store.js';
 import {isClusterMode, getCurrentPort, getAllPorts} from './utils/cluster-broadcaster.js';
 
 const APP_VERSION = (() => {
@@ -178,14 +170,6 @@ function handleBroadcastEvent(data) {
             reloadSessionEpoch();
             break;
 
-        // Copilot
-        case 'copilot-auth-cleared':
-            copilotState.reload();
-            break;
-        case 'copilot-proxy-updated':
-            copilotStore.reload();
-            break;
-
         // CodeBuddy
         case 'codebuddy-credentials-changed':
             credentialStore.reload();
@@ -200,31 +184,12 @@ function handleBroadcastEvent(data) {
             });
             break;
 
-        // Relay
-        case 'relay-upstreams-changed':
-            relayStore.getUpstreamManager()._loadUpstreams();
-            break;
-        case 'relay-settings-changed':
-            relayStore.getUpstreamManager()._loadSettings();
-            break;
-        case 'relay-ratelimit-reset':
-            // 接收侧只重置本地内存标记，不再 broadcast
-            relayStore.getUpstreamManager().resetRateLimit(data.index);
-            break;
-
         // Stats
         case 'stats-flush':
-            copilotStore.flushApiCallCounts();
             credentialStore.flushApiCallCounts();
-            relayStore.flushApiCallCounts();
             break;
         case 'stats-reset':
-            if (data.service === 'copilot') copilotStore.resetCustomStats();
-            else if (data.service === 'relay') relayStore.resetCustomStats();
-            else {
-                copilotStore.resetCustomStats();
-                relayStore.resetCustomStats();
-            }
+            // 目前只有 CodeBuddy 一个后端
             break;
 
         default:
@@ -236,17 +201,12 @@ export function createServer() {
     const server = http.createServer(async (req, res) => {
         // 只打印已知路由的请求日志，忽略遥测等无关请求
         const isKnown =
+            req.url === '/' ||
             req.url.startsWith('/login') ||
             req.url.startsWith('/logout') ||
-            req.url.startsWith('/copilotFE') ||
-            req.url.startsWith('/copilot/') ||
-            req.url.startsWith('/copilot/anthropic/v1/') ||
             req.url.startsWith('/codebuddyFE') ||
             req.url.startsWith('/codebuddy/v1/') ||
-            req.url.startsWith('/codebuddy/anthropic/v1/') ||
-            req.url.startsWith('/relayFE') ||
-            req.url.startsWith('/relay/v1/') ||
-            req.url.startsWith('/relay/anthropic/v1/');
+            req.url.startsWith('/codebuddy/anthropic/v1/');
         if (isKnown) {
             logger.info(`${req.method} ${req.url}`);
         }
@@ -255,16 +215,6 @@ export function createServer() {
         // 仅暴露布尔/计数/端口/版本，绝不含 token/凭证/密钥/明文用户名
         const healthPath = (req.url || '').split('?')[0];
         if (req.method === 'GET' && healthPath === '/health') {
-            let relayTotal = 0;
-            let relayEnabled = 0;
-            try {
-                const um = relayStore.getUpstreamManager();
-                relayTotal = um.getCount();
-                relayEnabled = um.getEnabledCount();
-            } catch {
-                // Relay 未初始化，按 0 处理
-            }
-
             let codebuddyReady = false;
             try {
                 codebuddyReady = credentialStore.hasCredentials();
@@ -272,19 +222,10 @@ export function createServer() {
                 // 凭证存储未初始化
             }
 
-            let copilotReady = false;
-            try {
-                copilotReady = isAuthenticated();
-            } catch {
-                // Copilot 状态未初始化
-            }
-
             const backends = {
-                copilot: {ready: copilotReady},
-                codebuddy: {ready: codebuddyReady},
-                relay: {ready: relayEnabled > 0, upstreams: relayTotal, enabled: relayEnabled}
+                codebuddy: {ready: codebuddyReady}
             };
-            const ready = copilotReady || codebuddyReady || relayEnabled > 0;
+            const ready = codebuddyReady;
 
             sendJson(res, 200, {
                 status: ready ? 'ok' : 'degraded',
@@ -392,19 +333,6 @@ export function createServer() {
 
         // ============ 管理后台路由（需要管理员认证） ============
 
-        // Copilot 前端管理界面（必须在 /copilot 通用路由之前）
-        if (req.url.startsWith('/copilotFE')) {
-            if (!requireAdminAuth(req, res)) return;
-            try {
-                await routeCopilotFrontend(req, res);
-                return;
-            } catch (err) {
-                logger.error('Copilot frontend error:', err);
-                sendError(res, 500, 'Internal server error');
-                return;
-            }
-        }
-
         // CodeBuddy 前端管理界面
         if (req.url.startsWith('/codebuddyFE')) {
             if (!requireAdminAuth(req, res)) return;
@@ -413,19 +341,6 @@ export function createServer() {
                 return;
             } catch (err) {
                 logger.error('CodeBuddy frontend error:', err);
-                sendError(res, 500, 'Internal server error');
-                return;
-            }
-        }
-
-        // Relay 前端管理界面
-        if (req.url.startsWith('/relayFE')) {
-            if (!requireAdminAuth(req, res)) return;
-            try {
-                await routeRelayFrontend(req, res);
-                return;
-            } catch (err) {
-                logger.error('Relay frontend error:', err);
                 sendError(res, 500, 'Internal server error');
                 return;
             }
@@ -472,14 +387,8 @@ export function createServer() {
                 const service = statsMatch[1];
                 let stats = null;
                 switch (service) {
-                    case 'copilot':
-                        stats = copilotStore.getUsageStats();
-                        break;
                     case 'codebuddy':
                         stats = credentialStore.getUsageStats();
-                        break;
-                    case 'relay':
-                        stats = relayStore.getUsageStats();
                         break;
                     default:
                         res.writeHead(404, {'Content-Type': 'application/json'});
@@ -499,14 +408,8 @@ export function createServer() {
                 const month = urlObj.searchParams.get('month') || '';
                 let dailyData = null;
                 switch (service) {
-                    case 'copilot':
-                        dailyData = copilotStore.getDailyUsageBuffer();
-                        break;
                     case 'codebuddy':
                         dailyData = credentialStore.getDailyUsageBuffer();
-                        break;
-                    case 'relay':
-                        dailyData = relayStore.getDailyUsageBuffer();
                         break;
                     default:
                         res.writeHead(404, {'Content-Type': 'application/json'});
@@ -525,19 +428,6 @@ export function createServer() {
 
         // ============ API 路由（需要网关令牌认证） ============
 
-        // Copilot 路由
-        if (req.url.startsWith('/copilot')) {
-            if (!requireGatewayAuth(req, res)) return;
-            try {
-                await routeCopilotRequest(req, res);
-                return;
-            } catch (err) {
-                logger.error('Copilot route error:', err);
-                sendError(res, 500, 'Internal server error');
-                return;
-            }
-        }
-
         // CodeBuddy 路由
         if (req.url.startsWith('/codebuddy')) {
             if (!requireGatewayAuth(req, res)) return;
@@ -551,167 +441,13 @@ export function createServer() {
             }
         }
 
-        // Relay 路由
-        if (req.url.startsWith('/relay')) {
-            if (!requireGatewayAuth(req, res)) return;
-            try {
-                await routeRelayRequest(req, res);
-                return;
-            } catch (err) {
-                logger.error('Relay route error:', err);
-                sendError(res, 500, 'Internal server error');
-                return;
-            }
-        }
-
-        // ============ 根路径（需要管理员认证） ============
+        // ============ 根路径 → 直接进入 CodeBuddy 管理面板 ============
 
         if (req.method === 'GET' && req.url === '/') {
-            if (!requireAdminAuth(req, res)) return;
-            const html = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>WorkBuddy API Proxy</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0d1117; color: #e6edf3; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
-    .container { max-width: 640px; width: 100%; padding: 48px 24px; }
-    h1 { font-size: 2rem; font-weight: 700; margin-bottom: 8px; color: #f0f6fc; }
-    .subtitle { color: #8b949e; margin-bottom: 40px; font-size: 0.95rem; }
-    .cards { display: flex; flex-direction: column; gap: 16px; }
-    .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 20px 24px; text-decoration: none; color: inherit; display: flex; align-items: center; justify-content: space-between; transition: border-color 0.2s, background 0.2s; }
-    .card:hover { border-color: #58a6ff; background: #1c2230; }
-    .card-info { display: flex; flex-direction: column; gap: 4px; }
-    .card-title { font-size: 1rem; font-weight: 600; color: #f0f6fc; }
-    .card-desc { font-size: 0.85rem; color: #8b949e; }
-    .card-arrow { color: #58a6ff; font-size: 1.2rem; }
-    .badge { display: inline-block; font-size: 0.72rem; padding: 2px 8px; border-radius: 20px; margin-top: 4px; background: #21262d; color: #79c0ff; border: 1px solid #388bfd44; }
-    .logout-btn { display: inline-block; margin-top: 24px; padding: 8px 16px; background: #21262d; border: 1px solid #30363d; border-radius: 8px; color: #8b949e; text-decoration: none; font-size: 0.85rem; transition: border-color 0.2s; }
-    .logout-btn:hover { border-color: #f85149; color: #f85149; }
-    .footer-actions { margin-top: 24px; display: flex; gap: 12px; }
-    .danger-btn { display: inline-block; padding: 8px 16px; background: #21262d; border: 1px solid #30363d; border-radius: 8px; color: #d29922; text-decoration: none; font-size: 0.85rem; cursor: pointer; transition: border-color 0.2s, color 0.2s; }
-    .danger-btn:hover { border-color: #d29922; color: #f0b429; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <h1>WorkBuddy API Proxy</h1>
-    <p class="subtitle">统一管理 Copilot、CodeBuddy、Relay 三个代理服务</p>
-    <div class="cards">
-      <a class="card" href="/copilotFE">
-        <div class="card-info">
-          <span class="card-title">GitHub Copilot</span>
-          <span class="card-desc">Copilot 账号管理与 API 代理</span>
-          <span class="badge">/copilotFE &nbsp;·&nbsp; /copilot</span>
-        </div>
-        <span class="card-arrow">→</span>
-      </a>
-      <a class="card" href="/codebuddyFE">
-        <div class="card-info">
-          <span class="card-title">CodeBuddy</span>
-          <span class="card-desc">CodeBuddy 账号管理与 API 代理</span>
-          <span class="badge">/codebuddyFE &nbsp;·&nbsp; /codebuddy</span>
-        </div>
-        <span class="card-arrow">→</span>
-      </a>
-      <a class="card" href="/relayFE">
-        <div class="card-info">
-          <span class="card-title">Relay</span>
-          <span class="card-desc">上游 LLM 中继代理</span>
-          <span class="badge">/relayFE &nbsp;·&nbsp; /relay</span>
-        </div>
-        <span class="card-arrow">→</span>
-      </a>
-    </div>
-    <div class="footer-actions">
-      <a class="logout-btn" href="/logout">登出</a>
-      <button class="danger-btn" id="clearCredBtn" onclick="clearCredentials()" style="display:none;">清除账号密码（恢复免密登录）</button>
-      <button class="danger-btn" id="setCredBtn" onclick="setCredentials()" style="display:none;">设置账号密码</button>
-    </div>
-  </div>
-
-  <!-- 设置账号密码弹窗 -->
-  <div id="setCredModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.6);align-items:center;justify-content:center;z-index:1000;">
-    <div style="background:#161b22;border:1px solid #30363d;border-radius:12px;padding:24px;max-width:400px;width:90%;">
-      <h3 style="margin:0 0 16px;font-size:1.1rem;color:#f0f6fc;">设置账号密码</h3>
-      <div id="setCredError" style="display:none;padding:8px 12px;background:#3d1418;border:1px solid #6e2b2f;border-radius:6px;color:#f85149;font-size:0.85rem;margin-bottom:12px;"></div>
-      <label style="display:block;font-size:0.85rem;color:#8b949e;margin-bottom:4px;">用户名</label>
-      <input type="text" id="setCredUser" value="admin" style="width:100%;padding:8px 10px;background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#e6edf3;font-size:0.9rem;margin-bottom:12px;outline:none;">
-      <label style="display:block;font-size:0.85rem;color:#8b949e;margin-bottom:4px;">密码</label>
-      <input type="password" id="setCredPass" placeholder="输入密码" style="width:100%;padding:8px 10px;background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#e6edf3;font-size:0.9rem;margin-bottom:8px;outline:none;">
-      <label style="display:block;font-size:0.85rem;color:#8b949e;margin-bottom:4px;">确认密码</label>
-      <input type="password" id="setCredPass2" placeholder="再次输入密码" style="width:100%;padding:8px 10px;background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#e6edf3;font-size:0.9rem;margin-bottom:20px;outline:none;">
-      <div style="display:flex;gap:10px;justify-content:flex-end;">
-        <button class="logout-btn" style="margin-top:0;" onclick="closeSetCredModal()">取消</button>
-        <button class="danger-btn" onclick="submitSetCredentials()">确定设置</button>
-      </div>
-    </div>
-  </div>
-
-  <script>
-    // 有密码 -> 显示"清除"；无密码 -> 显示"设置"
-    (function () {
-      var enabled = ${isAdminAuthEnabled() ? 'true' : 'false'};
-      var btn = document.getElementById(enabled ? 'clearCredBtn' : 'setCredBtn');
-      if (btn) btn.style.display = 'inline-block';
-    })();
-
-    async function clearCredentials() {
-      if (!confirm('确定要清除账号密码吗？\\n清除后将恢复免密登录，任何访问者都能直接进入管理面板。')) return;
-      try {
-        var resp = await fetch('/admin/clear-credentials', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-        var data = await resp.json();
-        if (resp.ok) {
-          alert(data.message || '已清除，恢复免密登录');
-          location.reload();
-        } else {
-          alert(data.error || '清除失败');
-        }
-      } catch (e) {
-        alert('请求失败: ' + e.message);
-      }
-    }
-
-    function setCredentials() {
-      document.getElementById('setCredError').style.display = 'none';
-      document.getElementById('setCredPass').value = '';
-      document.getElementById('setCredPass2').value = '';
-      document.getElementById('setCredModal').style.display = 'flex';
-    }
-
-    function closeSetCredModal() {
-      document.getElementById('setCredModal').style.display = 'none';
-    }
-
-    async function submitSetCredentials() {
-      var user = document.getElementById('setCredUser').value.trim() || 'admin';
-      var pass = document.getElementById('setCredPass').value;
-      var pass2 = document.getElementById('setCredPass2').value;
-      var errEl = document.getElementById('setCredError');
-      if (!pass) { errEl.textContent = '密码不能为空'; errEl.style.display = 'block'; return; }
-      if (pass !== pass2) { errEl.textContent = '两次输入的密码不一致'; errEl.style.display = 'block'; return; }
-      try {
-        var resp = await fetch('/admin/set-credentials', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: user, password: pass }) });
-        var data = await resp.json();
-        if (resp.ok) {
-          alert(data.message || '设置成功，下次访问需登录');
-          location.reload();
-        } else {
-          errEl.textContent = data.error || '设置失败';
-          errEl.style.display = 'block';
-        }
-      } catch (e) {
-        errEl.textContent = '请求失败: ' + e.message;
-        errEl.style.display = 'block';
-      }
-    }
-  </script>
-</body>
-</html>`;
-            res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
-            res.end(html);
+            // 直接跳转到 CodeBuddy 管理面板；登录由 /codebuddyFE 的鉴权守卫触发，
+            // 登录页默认回跳 /codebuddyFE，登录后直接进入面板。
+            res.writeHead(302, {'Location': '/codebuddyFE'});
+            res.end();
             return;
         }
 
@@ -760,15 +496,7 @@ export function createServer() {
         // WS 和 HTTP 使用同一个 URL，通过 upgrade 事件区分
         // POST /xxx/v1/responses → HTTP handler（上面已处理）
         // WS Upgrade /xxx/v1/responses → WS handler（下面处理）
-        if (pathname === '/copilot/v1/responses') {
-            wss.handleUpgrade(req, socket, head, (ws) => {
-                handleCopilotResponsesWS(ws, req);
-            });
-        } else if (pathname === '/relay/v1/responses') {
-            wss.handleUpgrade(req, socket, head, (ws) => {
-                handleRelayResponsesWS(ws, req);
-            });
-        } else if (pathname === '/codebuddy/v1/responses') {
+        if (pathname === '/codebuddy/v1/responses') {
             wss.handleUpgrade(req, socket, head, (ws) => {
                 handleCodebuddyResponsesWS(ws, req);
             });

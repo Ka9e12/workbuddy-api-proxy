@@ -9,17 +9,12 @@ import './load-env.js';
 import {networkInterfaces} from 'os';
 import readline from 'readline';
 import {createServer} from './server.js';
-import {isAuthenticated, refreshCopilotToken} from './services/copilot/auth.js';
-import {copilotStore} from './services/copilot/copilot-store.js';
 import {credentialStore} from './services/codebuddy/credential-store.js';
 import {checkinOnStartup, queryCredits, getStartupCheckinConfig, recordScheduleRun, getBillableCredentials} from './services/codebuddy/billing.js';
 import {runGrowthDaily, getGrowthCredentials} from './services/codebuddy/growth.js';
 import {getModelPricing, pickCredentialPerRealm as pickRealmCredentials, realmKeyOf} from './services/codebuddy/api.js';
 import {VENDOR_META, VENDOR_ORDER} from './services/codebuddy/config.js';
-import {relayStore} from './services/relay/relay-store.js';
 import {initGatewayAuth, isAdminAuthEnabled, isGatewayAuthEnabled} from './services/gateway/auth.js';
-import {shutdown as shutdownCopilotWSPool} from './services/copilot/copilot-ws-pool.js';
-import {shutdownWSPool as shutdownRelayWSPool} from './services/relay/api.js';
 import {intEnv} from './utils/env.js';
 import {formatTokenCount} from './utils/helpers.js';
 import logger from './utils/logger.js';
@@ -89,27 +84,6 @@ function getLanHost() {
 }
 
 /**
- * 初始化 Copilot 服务
- */
-function initializeCopilot() {
-    if (isAuthenticated()) {
-        (async () => {
-            try {
-                const proxyUrl = copilotStore.getProxyUrl();
-                await refreshCopilotToken(proxyUrl, {
-                    rejectUnauthorized: copilotStore.getRejectUnauthorized()
-                });
-            } catch (error) {
-                logger.warn('Failed to refresh Copilot token:', error.message);
-            }
-        })();
-    } else {
-        logger.info('Copilot not authenticated');
-        logger.info('  Please visit /copilotFE to authenticate with GitHub');
-    }
-}
-
-/**
  * 跑一轮签到 + 成长日常
  *
  * 幂等由各环节自己保证：签到按 `checkinDate` 日粒度跳过、成长中心的每个写操作
@@ -168,12 +142,6 @@ function initializeCodebuddy() {
         logger.info('No CodeBuddy credentials found');
         logger.info('  Please add credentials via the admin panel: /codebuddyFE');
     }
-}
-
-/**
- * 初始化 Relay 服务
- */
-function initializeRelay() {
 }
 
 /**
@@ -412,14 +380,8 @@ function startConsoleREPL() {
         // 初始化 Gateway 鉴权（必须最早执行，读取环境变量并生成 RSA 密钥对）
         initGatewayAuth();
 
-        // 初始化 Copilot（后台异步，不阻塞）
-        initializeCopilot();
-
         // 初始化 CodeBuddy
         initializeCodebuddy();
-
-        // 初始化 Relay
-        initializeRelay();
 
         // 创建并启动服务器
         const server = createServer();
@@ -431,7 +393,7 @@ function startConsoleREPL() {
             // 只打最关键的几行：能打开的面板、接入点、鉴权状态。
             // 完整的端点清单（含 WS）用 h 指令随时可查，不必在启动时刷屏。
             console.log();
-            console.log(`  ▸ 管理面板   ${base}`);
+            console.log(`  ▸ 管理面板   ${base}/codebuddyFE`);
             console.log(`  ▸ 接入地址   ${base}/codebuddy/anthropic   (Claude Code / DSH)`);
             console.log(`              ${base}/codebuddy/v1            (Codex / OpenAI 兼容)`);
             console.log('  ▸ 说明       以上是本机推荐地址，固定不变，填一次即可');
@@ -454,15 +416,7 @@ function startConsoleREPL() {
         const shutdown = async (signal) => {
             console.log(`\n${signal} received, shutting down gracefully...`);
             try {
-                // 关闭 WS 连接池
-                shutdownCopilotWSPool();
-                shutdownRelayWSPool();
-
-                await Promise.all([
-                    credentialStore.flushApiCallCounts(),
-                    copilotStore.flushApiCallCounts(),
-                    relayStore.flushApiCallCounts()
-                ]);
+                await credentialStore.flushApiCallCounts();
             } catch (err) {
                 console.error('Error flushing data during shutdown:', err.message);
             }

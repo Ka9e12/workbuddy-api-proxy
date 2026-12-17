@@ -48,7 +48,7 @@ export async function broadcast(eventType, data = {}) {
 
 /**
  * 从所有 worker 收集统计数据并聚合（数值字段求和）
- * @param {string} service - 服务名称 'copilot' | 'codebuddy' | 'relay'
+ * @param {string} service - 服务名称 'codebuddy'
  * @returns {Promise<object>} 聚合后的统计数据
  */
 export async function gatherAllStats(service) {

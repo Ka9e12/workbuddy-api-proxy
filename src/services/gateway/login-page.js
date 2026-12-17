@@ -12,7 +12,7 @@
  * @returns {string} 完整的 HTML 页面
  */
 export function getLoginHtml(returnUrl, publicKeyPem, authEnabled = true) {
-    const safeReturnUrl = encodeURIComponent(returnUrl || '/');
+    const safeReturnUrl = encodeURIComponent(returnUrl || '/codebuddyFE');
     // 将 PEM 中的换行转为 \n 供 JS 字符串使用
     const escapedPublicKey = publicKeyPem.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n');
     const noPasswordHint = authEnabled
@@ -341,7 +341,7 @@ export function getLoginHtml(returnUrl, publicKeyPem, authEnabled = true) {
         if (response.ok) {
           // 登录成功，跳转
           const data = await response.json();
-          window.location.href = data.redirect || RETURN_URL || '/';
+      window.location.href = data.redirect || RETURN_URL || '/codebuddyFE';
         } else if (response.status === 429) {
           // 速率限制
           const data = await response.json();

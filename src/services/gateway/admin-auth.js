@@ -67,7 +67,7 @@ function sendJson(res, status, data) {
  */
 export function serveLoginPage(req, res) {
     const url = new URL(req.url, 'http://localhost');
-    const returnUrl = url.searchParams.get('return') || '/';
+    const returnUrl = url.searchParams.get('return') || '/codebuddyFE';
 
 
     // 已登录用户重定向到目标页
@@ -144,7 +144,7 @@ export async function handleLoginRequest(req, res) {
         const secure = isSecure(req);
         const cookieHeader = createSessionCookie(token, secure);
 
-        const redirectUrl = return_url || '/';
+        const redirectUrl = return_url || '/codebuddyFE';
         res.writeHead(200, {
             'Content-Type': 'application/json',
             'Set-Cookie': cookieHeader
@@ -322,7 +322,6 @@ export function requireGatewayAuth(req, res) {
     // 认证成功，标记请求
     req._gatewayAuthenticated = true;
     // 挂上 Key 记录：CodeBuddy 路由据此把「允许的账号白名单」透传给选号逻辑。
-    // copilot / relay 不读这个字段，但它们仍受「Key 必须有效」约束。
     req._gatewayKey = result.key || null;
     apiRateLimiter.recordSuccess(clientIp);
     return true;

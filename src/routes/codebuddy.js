@@ -292,7 +292,6 @@ function connectTimeoutForFirstChunk() {
  *
  * 网关鉴权时挂在 `req._gatewayKey` 上；`allowedCredentialFiles` 三态：
  * null = 不限（老 Key 与默认 Key 都是这个值），数组 = 白名单。
- * copilot / relay 不读这个字段。
  * @param {Object} req
  * @returns {null|string[]}
  */

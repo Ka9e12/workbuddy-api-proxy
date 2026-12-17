@@ -28,13 +28,11 @@ CodeBuddy 官方只给 OpenAI 形态的接口，而这些编码助手多数只�
 
 ---
 
-## 三个后端
+## 后端
 
 | 后端 | 你能做什么 | 面板 |
 | ---- | ---------- | ---- |
 | **CodeBuddy** | 把订阅号接给 Claude Code / Codex / DSH；加多个号自动轮换；托管签到、积分、成长中心 | `/codebuddyFE` |
-| **GitHub Copilot** | 用 Copilot 订阅驱动 Claude Code；可指定 GPT 模型，不消耗 Claude 高级请求 | `/copilotFE` |
-| **Relay** | 接任意 OpenAI / Responses / Anthropic 上游，可做模型名映射 | `/relayFE` |
 
 ---
 
@@ -96,7 +94,7 @@ npm run dev    # 开发用，改代码自动重启（等价于 node --watch）
 启动后终端会打出面板地址和两个接入地址：
 
 ```
-  ▸ 管理面板   http://127.0.0.1:3088
+  ▸ 管理面板   http://127.0.0.1:3088/codebuddyFE
   ▸ 接入地址   http://127.0.0.1:3088/codebuddy/anthropic   (Claude Code / DSH)
               http://127.0.0.1:3088/codebuddy/v1            (Codex / OpenAI 兼容)
   ▸ 说明       以上是本机推荐地址，固定不变，填一次即可
@@ -135,12 +133,11 @@ npm run dev    # 开发用，改代码自动重启（等价于 node --watch）
 
 几个边界值得先知道：
 
-- **权限只管 CodeBuddy 后端。** 同一个 Key 打 `/copilot` 和 `/relay` 不读这些勾选，只是仍需是有效 Key。
 - **轮询范围就是勾选范围。** 一个 Key 的请求只在它被允许的账号里轮换，碰不到别的 Key 勾的号。只勾了一个账号时没有轮换可言，请求全部落在它上面。
 - **模型列表跟着收窄。** 只勾国内站账号的 Key，调 `/v1/models` 只会看到国内站的模型，不会冒出国际站的 `gpt-5.x`。多个站点都勾了就按 id 合并去重。
 - **勾了但用不了时返回 503**（不是 403）。勾的账号全都在冷却、或者都被禁用，客户端会收到"稍后重试"，而不是"你这个 Key 没权限"。
 - **删掉账号不会放大权限。** 白名单里某个账号被删后，那一条只是失效，Key 不会因此变成"全部账号"。面板会标出还有几个失效项，提示重新勾选。
-- **列表第一条是「默认 Key」**，Copilot / Relay 面板展示的、使用指南里生成的都是它。删不掉最后一条，避免把自己锁在门外。
+- **列表第一条是「默认 Key」**，面板展示的、使用指南里生成的都是它。删不掉最后一条，避免把自己锁在门外。
 
 > 明文随时可以在面板上点眼睛查看，也可以复制。Key 文件存在 `.gateway/api_keys.json`（已被 `.gitignore` 排除）。旧版本的单 Key 升级后会变成第一条「默认 Key」，并且不限账号，所以升级不会打断已有客户端。
 
@@ -233,7 +230,7 @@ DSH 这类客户端把身份声明写进 `system` 第一句（`You are an AI age
 | Cherry Studio | `http://127.0.0.1:3088/codebuddy/v1` | 选 Responses 模式 |
 | Anthropic SDK | `http://127.0.0.1:3088/codebuddy/anthropic` | Anthropic Messages |
 
-把 `codebuddy` 换成 `copilot` 或 `relay` 就切到别的后端。Key 用面板「API Keys」里的任意一个 `sk-xxx`，`Authorization: Bearer` 和 `x-api-key` 两种头都支持。
+Key 用面板「API Keys」里的任意一个 `sk-xxx`，`Authorization: Bearer` 和 `x-api-key` 两种头都支持。
 
 ---
 
@@ -241,7 +238,7 @@ DSH 这类客户端把身份声明写进 `system` 第一句（`You are an AI age
 
 [CC Switch](https://github.com/farion1231/cc-switch) 是个桌面工具，帮你管理多个供应商配置，一键切换，不用手改 JSON。支持 Windows / macOS / Linux，从 [Releases](https://github.com/farion1231/cc-switch/releases) 下载安装包。
 
-好处是你可以同时存着国内站、国际站、Copilot、Relay 好几套，点一下就切，不用反复改配置文件。
+好处是你可以同时存着国内站、国际站好几套，点一下就切，不用反复改配置文件。
 
 ### 接 Claude Code
 
@@ -559,60 +556,9 @@ npm run schedule:disable  # 删掉
 
 ---
 
-## GitHub Copilot
-
-进 `/copilotFE`，点登录，完成 GitHub 设备码授权。Token 会自动保存。
-
-**国内网络需要配代理**，在面板的「代理配置」里填 `http://127.0.0.1:7890` 之类。
-
-**模型能不能用取决于出口地区**：国内节点一般只有 GPT 和 Gemini，要 Claude 系列得用日本 / 美国 / 新加坡等节点。
-
-**省额度的用法**：Copilot 的 Claude 模型按"高级请求"计费。把 Claude Code 指到 Copilot 的 GPT 模型上，一次需要 5 轮模型调用的 agent 任务就不会吃掉 5 次 Claude 高级请求，工具调用照样能用。
-
-```json
-{
-    "env": {
-        "ANTHROPIC_AUTH_TOKEN": "sk-xxx",
-        "ANTHROPIC_BASE_URL": "http://127.0.0.1:3088/copilot",
-        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "gpt-4.1",
-        "ANTHROPIC_DEFAULT_SONNET_MODEL": "gpt-4.1",
-        "ANTHROPIC_DEFAULT_OPUS_MODEL": "gpt-4.1",
-        "NO_PROXY": "localhost,127.0.0.1,::1"
-    }
-}
-```
-
----
-
-## Relay
-
-接任意上游。进 `/relayFE`，填 URL + API Key，选协议类型（`openai` / `responses` / `anthropic`），设为活跃。
-
-| 上游 | Base URL | 协议 |
-| ---- | -------- | ---- |
-| DeepSeek | `https://api.deepseek.com` | `openai` |
-| OpenAI | `https://api.openai.com` | `openai` |
-| 本代理的 CodeBuddy | `http://127.0.0.1:3088/codebuddy` | `openai` |
-
-需要代理的上游在「代理」字段填 `http://` / `https://` / `socks5://`。
-
-不同上游的模型名不一样，可以在上游配置里设**模型映射表**，把 Claude Code 请求的模型名转成上游认识的名字。也可以开「模型自动」，没匹配上的全转到默认模型。
-
-```json
-{
-    "env": {
-        "ANTHROPIC_AUTH_TOKEN": "sk-xxx",
-        "ANTHROPIC_BASE_URL": "http://127.0.0.1:3088/relay/anthropic",
-        "NO_PROXY": "localhost,127.0.0.1,::1"
-    }
-}
-```
-
----
-
 ## 端点一览
 
-三个后端前缀通用：`/codebuddy` · `/copilot` · `/relay`。
+前缀：`/codebuddy`。
 
 | 路径 | 说明 |
 | ---- | ---- |
@@ -663,7 +609,6 @@ npm run schedule:disable  # 删掉
 | `CODEBUDDY_IDLE_TIMEOUT_MS` | `300000` | 流空闲多久算卡死，`0` 关闭 |
 | `CODEBUDDY_BREAKER_WINDOW_MS` | `600000` | 熔断的"连续"判定窗口 |
 | `CODEBUDDY_SOFT_WINDOW_MS` | `1800000` | 软冷却的"连续"判定窗口 |
-| `RELAY_CREDS_DIR` | `.relay` | 凭证存放目录 |
 | `NODE_TLS_REJECT_UNAUTHORIZED` | 未设置 | 设 `0` 跳过 TLS 校验，**仅调试用** |
 
 ---
@@ -723,8 +668,6 @@ npm run startup:disable
 
 **404 / 路径对不上** — Claude Code 和 DSH 的 Base URL 结尾**不要**带 `/v1`；Codex 要走 `/codebuddy/v1`。搞反了就会 404。
 
-**Copilot 说模型不可用** — 出口地区问题，Claude 系列需要非国内节点。
-
 **一直返回 402** — 账号余额不足，已自动冷却到次日 04:00。去面板看余额，或者换一个号。
 
 **某个模型一直 400** — `6004` 或 `11102` 表示这个模型现在用不了。换模型，别重试。
@@ -741,7 +684,7 @@ npm run startup:disable
 
 ## 安全
 
-- 凭证存在被 `.gitignore` 排除的目录里（`.codebuddy/` `.copilot/` `.relay/` `.gateway/`），不会进仓库
+- 凭证存在被 `.gitignore` 排除的目录里（`.codebuddy/` `.gateway/`），不会进仓库
 - 密码和 API Key 用常量时间比较，防时序攻击
 - `/health` 不含任何凭证
 - 管理后台默认不需要密码，公网部署前务必设置 `ADMIN_PASSWORD`

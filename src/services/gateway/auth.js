@@ -54,7 +54,7 @@ function keyStore() {
 
 /**
  * 取磁盘顺序上的第一条 Key
- * 面板、指南、copilot/relay 的展示都按它来，语义是「默认 Key」
+ * 面板、指南的展示都按它来，语义是「默认 Key」
  * @returns {Object|null}
  */
 function firstKey() {

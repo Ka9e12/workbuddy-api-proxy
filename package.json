@@ -36,7 +36,6 @@
         "claude-code-router",
         "codebuddy",
         "workbuddy",
-        "copilot",
         "anthropic",
         "openai",
         "anthropic-api",
@@ -44,8 +43,7 @@
         "api-proxy",
         "llm-gateway",
         "api",
-        "proxy",
-        "relay"
+        "proxy"
     ],
     "author": "Ka9e12",
     "email": "kuanshen48@gmail.com",

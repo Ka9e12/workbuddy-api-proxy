@@ -785,7 +785,7 @@ export function buildConversationAnchorKey(payload) {
 
 /**
  * 归一化 conversation key — 去 trim，空串返 undefined
- * （与 buildConversationAnchorKey 同属"会话键推算"，供 relay / copilot / codebuddy 三后端共用）
+ * （与 buildConversationAnchorKey 同属"会话键推算"，供 codebuddy 后端使用）
  */
 export function normalizeConversationKey(value) {
     return typeof value === 'string' && value.trim() ? value.trim() : undefined;

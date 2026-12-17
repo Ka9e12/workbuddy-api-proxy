@@ -1635,7 +1635,7 @@
                 <div class="card">
                     <h2>
                         API Keys
-                        <span style="font-size:0.7em;color:#58a6ff;font-weight:400;">CodeBuddy 按 Key 限定账号；Copilot / Relay 只校验 Key 有效性</span>
+            <span style="font-size:0.7em;color:#58a6ff;font-weight:400;">按 Key 限定可用账号</span>
                         <button class="btn btn-primary btn-small" style="margin-left:auto;" onclick="createApiKey()">+ 新建 Key</button>
                     </h2>
                     <div id="apiKeysList"><div class="empty-state"><p>加载中…</p></div></div>
@@ -3286,7 +3286,7 @@
                     .map((key, idx) => {
                         const revealed = apiKeyRevealed.has(key.id);
                         const shown = revealed ? key.plain || key.prefix : key.prefix;
-                        // 第一条是默认 Key：Copilot / Relay 面板展示与使用指南都用它
+        // 第一条是默认 Key：面板展示与使用指南都用它
                         const defaultTag =
                             idx === 0
                                 ? '<span style="background:#667eea;color:#fff;font-size:0.68rem;padding:2px 8px;border-radius:10px;margin-left:6px;">默认</span>'

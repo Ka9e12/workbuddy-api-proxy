@@ -328,7 +328,7 @@ async function handleModels(req, res) {
 
 /**
  * 重新生成默认（第一条）API Key
- * 多 Key 之后仍有「Copilot/Relay 面板共用的那一个」，语义保持不变
+ * 多 Key 之后仍有「面板共用的那一个」，语义保持不变
  */
 function handleRegenerateApiKey(req, res) {
     try {
@@ -1421,7 +1421,6 @@ export async function routeCodebuddyFrontend(req, res) {
 
     // ========== 多 API Key 管理 ==========
     // 每个 Key 可限定能使用哪些 CodeBuddy 账号；/v1/models 与聊天请求都按此收窄。
-    // Copilot / Relay 只校验 Key 有效性，不读 allowedCredentialFiles。
     if (pathname === '/codebuddyFE/api-keys' && method === 'GET') {
         return handleListApiKeys(req, res);
     }
