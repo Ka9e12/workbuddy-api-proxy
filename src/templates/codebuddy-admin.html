@@ -2401,9 +2401,9 @@
                         ? '<span style="color:#9ca3af;">待查询</span>'
                         : '<strong>' + available + '</strong>';
                     const staleTag = a.stale ? ' <span style="color:#f59e0b;font-size:0.7rem;">(待刷新)</span>' : '';
-                    // 签到只有国内个人站有；国际站显示站点标签代替签到按钮
+                    // 国内站与国际站都支持签到（国际站同时执行每日活跃奖励）
                     const checkinTag = !a.supportsCheckin
-                        ? '<span class="badge-realm">国际站</span>'
+                        ? '<span class="badge-realm">不支持签到</span>'
                         : a.checkedToday
                           ? '<span style="background:#10b981;color:white;font-size:0.7rem;padding:2px 8px;border-radius:10px;">已签到</span>'
                           : '<button class="btn btn-secondary btn-small" onclick="singleCheckin(\'' + (a.userId || '').replace(/'/g, "\\'") + '\')">签到</button>';

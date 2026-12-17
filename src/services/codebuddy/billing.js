@@ -13,7 +13,8 @@
  * - 独立模块，不影响聊天请求主链路；查询/签到只读凭证，不参与凭证轮换。
  * - 积分精确值优先取 Precise 字段（含小数），仅对"当前周期"（Cycle）额度求和。
  * - 签到幂等：以当日 checkin_date 持久化为准，避免重复签到；失败按冷却间隔重试。
- * - 仅支持国内站（domain 含 codebuddy.cn / copilot.tencent.com），国际站/企业站跳过。
+ * - 签到同时支持国内站与国际站：国内站走腾讯云计费签到接口，国际站走
+ *   billing-intl.js 的每日签到 + 每日活跃奖励链路；企业站跳过。
  */
 
 import {readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync} from 'fs';
@@ -21,6 +22,7 @@ import {join} from 'path';
 import logger from '../../utils/logger.js';
 import {request, readBody} from '../../utils/http-client.js';
 import {credentialStore} from './credential-store.js';
+import {isIntl, performIntlDaily, queryIntlCheckinStatus} from './billing-intl.js';
 
 // 计费接口路径（与聊天接口域名不同；国内站为 www.codebuddy.cn，国际站为 www.codebuddy.ai，
 // 域名由 billingBaseFor 按账号所属区域解析，路径两边一致）
@@ -633,6 +635,9 @@ export async function performCheckin(credential) {
     if (!credential || !credential.bearer_token) {
         throw new Error('缺少有效凭证');
     }
+    if (isIntl(credential)) {
+        return performIntlDaily(credential);
+    }
     if (!isDomestic(credential)) {
         throw new Error('仅支持国内站账号签到');
     }
@@ -679,9 +684,18 @@ export function getDomesticCredentials() {
 }
 
 /**
+ * 获取所有国际站个人凭证（签到 + 活跃用；排除企业账号）
+ */
+export function getIntlCredentials() {
+    const tm = credentialStore.getTokenManager();
+    return tm.credentials
+        .map((c) => c.data)
+        .filter((c) => c.bearer_token && isIntl(c) && !c.enterprise_id && !c.enterpriseId);
+}
+
+/**
  * 获取所有能查积分的凭证（国内站 + 国际站）
  *
- * 与 getDomesticCredentials 的区别：那个只给签到/成长中心用（国际站没有这些活动），
  * 这个给面板的「积分与签到」用——积分本身两边都有。
  * @returns {Array}
  */
@@ -759,7 +773,8 @@ export function saveSchedulePolicy(policy) {
 }
 
 /**
- * 遍历所有国内站凭证执行签到（幂等：本地 checkinDate 日粒度 + performCheckin 内部再查上游）
+ * 遍历所有凭证执行签到（幂等：本地 checkinDate 日粒度 + performCheckin 内部再查上游）
+ * 国内站走国内签到；国际站走每日签到 + 每日活跃奖励。
  * @param {Object} [opts]
  * @param {boolean} [opts.force=false] - true 时忽略"启动自动签到"开关门控
  *   （供独立定时脚本使用：定时任务本身就是显式意图，不应再受启动开关限制）
@@ -776,7 +791,7 @@ export async function checkinAllDomestic({force = false, onItem, shouldStop} = {
 
     const today = cnToday();
     const state = loadBillingState();
-    const credentials = getDomesticCredentials();
+    const credentials = [...getDomesticCredentials(), ...getIntlCredentials()];
     const results = [];
     const touched = new Set();
 
@@ -795,8 +810,9 @@ export async function checkinAllDomestic({force = false, onItem, shouldStop} = {
         const cred = credentials[i];
         const userId = cred.user_id || 'unknown';
         const rec = state[userId] || {};
-        // 今日已签，跳过
-        if (rec.checkinDate === today) {
+        // 今日已签，跳过；国际站还要活跃链路也完成才算今日任务结束
+        const intl = isIntl(cred);
+        if (rec.checkinDate === today && (!intl || rec.intlActivityDate === today)) {
             const skipped = {userId, checked: true, message: '今日已签到，跳过'};
             results.push(skipped);
             emit(skipped, i);
@@ -804,9 +820,17 @@ export async function checkinAllDomestic({force = false, onItem, shouldStop} = {
         }
 
         try {
-            const result = await performCheckin(cred);
+            // 国际站：今日活跃已完成但签到奖励尚未确认时，只补领奖励，不重跑活跃链路
+            const result =
+                intl && rec.intlActivityDate === today
+                    ? await performIntlDaily(cred, {skipActivity: true})
+                    : await performCheckin(cred);
             const item = {userId, checked: result.checked, message: result.message};
-            state[userId] = {...rec, checkinDate: today, lastCheckinResult: item.message};
+            const nextRec = {...rec, lastCheckinResult: item.message};
+            // 国际站：claimOk=false 表示每日奖励未确认领取，不写 checkinDate，留待同日重试
+            if (result.claimOk === undefined || result.claimOk) nextRec.checkinDate = today;
+            if (result.activityDone) nextRec.intlActivityDate = today;
+            state[userId] = nextRec;
             results.push(item);
             touched.add(userId);
             logger.info(`[CodeBuddy billing] 签到 user=${userId}: ${result.message}`);
@@ -845,20 +869,22 @@ export async function checkinOnStartup() {
 export async function queryAllBillingStatus() {
     const state = loadBillingState();
     const today = cnToday();
-    // 国内站 + 国际站：积分两边都有，只有签到/成长是国内站专属
+    // 国内站 + 国际站：积分两边都有，签到两边都支持（国际站另有每日活跃奖励）
     const credentials = getBillableCredentials();
     const results = [];
 
     for (const cred of credentials) {
         const userId = cred.user_id || 'unknown';
         const rec = state[userId] || {};
-        // 国际站没有签到活动，面板上不显示签到按钮
-        const supportsCheckin = isDomestic(cred);
+        const intl = isIntl(cred);
+        const domestic = isDomestic(cred);
+        // 国际站现在也支持签到 + 每日活跃奖励
+        const supportsCheckin = domestic || intl;
         const entry = {
             userId,
             email: cred.user_info?.preferred_username || cred.user_info?.email || userId,
             // 站点标识：国内站与国际站的积分是两套独立的账，面板按它分组统计
-            realm: supportsCheckin ? 'cn' : 'intl',
+            realm: intl ? 'intl' : 'cn',
             supportsCheckin,
             remaining: rec.remaining ?? null,
             capacity: rec.capacity ?? null,
@@ -902,10 +928,10 @@ export async function queryAllBillingStatus() {
             entry.error = err.message;
         }
 
-        // 签到状态只有国内站有；国际站跳过，避免每次都打一个必然失败的请求
+        // 签到状态：国内站查国内接口，国际站查国际站活动状态
         if (supportsCheckin) {
             try {
-                const status = await queryCheckinStatus(cred);
+                const status = domestic ? await queryCheckinStatus(cred) : await queryIntlCheckinStatus(cred);
                 if (status.checked) {
                     entry.checkinDate = today;
                     entry.checkedToday = true;
@@ -916,11 +942,13 @@ export async function queryAllBillingStatus() {
             }
 
             // 21A：权益状态（新人礼包/异常补偿）同样只有国内个人站有
-            try {
-                const benefitResult = await queryCredentialBenefits(cred);
-                entry.benefits = benefitResult.benefits;
-            } catch {
-                // 权益查询失败不影响积分展示
+            if (domestic) {
+                try {
+                    const benefitResult = await queryCredentialBenefits(cred);
+                    entry.benefits = benefitResult.benefits;
+                } catch {
+                    // 权益查询失败不影响积分展示
+                }
             }
         }
 
