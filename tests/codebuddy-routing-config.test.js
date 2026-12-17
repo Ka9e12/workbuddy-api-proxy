@@ -31,15 +31,15 @@ test('默认配置：聚合模型关闭，候选链为空', () => {
     resetRoutingConfigCache();
     assert.deepEqual(getRoutingConfig(), DEFAULT_ROUTING_CONFIG);
     assert.equal(isAggregateEnabled(), false);
-    assert.equal(isAggregateModelName('group/auto'), false);
+    assert.equal(isAggregateModelName('auto'), false);
     assert.deepEqual(getAggregateCandidates(), []);
 });
 
-test('开启聚合模型后 group/auto 被识别为聚合模型', () => {
+test('开启聚合模型后 auto 被识别为聚合模型', () => {
     const config = setRoutingConfig({aggregateEnabled: true});
     assert.equal(config.aggregateEnabled, true);
-    assert.equal(getAggregateModel(), 'group/auto');
-    assert.equal(isAggregateModelName('group/auto'), true);
+    assert.equal(getAggregateModel(), 'auto');
+    assert.equal(isAggregateModelName('auto'), true);
     assert.equal(isAggregateModelName('deepseek-v4'), false);
     resetRoutingConfigCache();
     assert.equal(isAggregateEnabled(), true);
