@@ -1606,13 +1606,15 @@
                             <p>从上到下依次尝试，拖动 ⠿ 可以调整顺序</p>
                         </div>
                         <div id="routingChainList"><div class="empty-state"><p>加载中...</p></div></div>
-                        <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap;">
-                            <select id="routingAddAccount" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
-                            <select id="routingAddModel" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
-                            <button class="btn btn-secondary btn-small" onclick="addRoutingCandidate()">+ 添加</button>
+                        <div style="margin-top:10px;">
+                            <button type="button" id="routingAddToggle" class="btn btn-secondary btn-small" style="width:32px;height:32px;padding:0;font-size:1.15rem;line-height:1;" onclick="toggleRoutingAddForm()" title="添加候选" aria-label="添加候选" aria-expanded="false">+</button>
+                            <div id="routingAddForm" style="display:none;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap;">
+                                <select id="routingAddAccount" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
+                                <select id="routingAddModel" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
+                                <button class="btn btn-secondary btn-small" onclick="addRoutingCandidate()">添加</button>
+                            </div>
                         </div>
                     </div>
-                    <button class="btn btn-primary btn-small" onclick="saveRoutingConfig()">保存</button>
                 </div>
 
                 <div class="card">
@@ -2288,6 +2290,10 @@
             /** 聚合候选池：账号 → 可用模型（来自 /routing/candidates） */
             let routingAccounts = [];
             let routingDragKey = null;
+            let routingPendingRender = false;
+            let routingSaveDirty = false;
+            let routingSavePromise = null;
+            let routingAppliedEnabled = false;
 
             async function loadRoutingConfig() {
                 try {
@@ -2299,6 +2305,7 @@
                     routingChain = Array.isArray(config.aggregateCandidates)
                         ? config.aggregateCandidates.map((c) => ({account: String(c.account || ''), model: String(c.model || '')}))
                         : [];
+                    routingAppliedEnabled = config.aggregateEnabled === true;
                     renderRoutingChain();
                     loadRoutingCandidates();
                 } catch (error) {
@@ -2356,14 +2363,21 @@
             }
 
             function routingKeyOf(item) {
-                return item.account + '\u0000' + item.model;
+                // 不能直接用 NUL 拼接：NUL 写进 HTML 属性会被浏览器替换成 U+FFFD，
+                // 拖拽时 data-key 与内存 key 对不上，松手后顺序就静默失效了。
+                return JSON.stringify([item.account, item.model]);
             }
 
             function renderRoutingChain() {
                 const listEl = document.getElementById('routingChainList');
                 if (!listEl) return;
+                // 拖拽进行中重绘会替换被拖节点，让 drop 丢目标；等松手后再画
+                if (routingDragKey) {
+                    routingPendingRender = true;
+                    return;
+                }
                 if (routingChain.length === 0) {
-                    listEl.innerHTML = '<div class="empty-state"><p>还没有配置，从下方选择账号和模型添加</p></div>';
+                    listEl.innerHTML = '<div class="empty-state"><p>还没有配置，点击下方 + 添加账号和模型</p></div>';
                     return;
                 }
                 // 账号文件名 → 展示名
@@ -2419,13 +2433,16 @@
                     const target = ev.target.closest('.routing-chain-item');
                     clearMarks();
                     if (!target || target.dataset.key === routingDragKey) return;
-                    const insertBefore = ev.clientY < target.getBoundingClientRect().top + target.getBoundingClientRect().height / 2;
+                    const rect = target.getBoundingClientRect();
+                    const insertBefore = ev.clientY < rect.top + rect.height / 2;
                     const from = routingChain.findIndex((c) => routingKeyOf(c) === routingDragKey);
                     if (from < 0) return;
                     const [moved] = routingChain.splice(from, 1);
                     let to = routingChain.findIndex((c) => routingKeyOf(c) === target.dataset.key);
                     if (to < 0) to = routingChain.length;
                     routingChain.splice(insertBefore ? to : to + 1, 0, moved);
+                    routingDragKey = null;
+                    routingPendingRender = false;
                     renderRoutingChain();
                     saveRoutingConfig();
                 });
@@ -2433,6 +2450,10 @@
                     routingDragKey = null;
                     clearMarks();
                     listEl.querySelectorAll('.dragging').forEach((el) => el.classList.remove('dragging'));
+                    if (routingPendingRender) {
+                        routingPendingRender = false;
+                        renderRoutingChain();
+                    }
                 });
             }
 
@@ -2454,34 +2475,67 @@
                 }
                 routingChain.push(candidate);
                 renderRoutingChain();
+                saveRoutingConfig();
+                toggleRoutingAddForm(false);
             }
 
             function removeRoutingCandidate(idx) {
                 if (!Number.isInteger(idx) || idx < 0 || idx >= routingChain.length) return;
                 routingChain.splice(idx, 1);
                 renderRoutingChain();
+                saveRoutingConfig();
             }
 
-            async function saveRoutingConfig() {
-                const enabledEl = document.getElementById('aggregateEnabledInput');
-                const aggregateEnabled = enabledEl ? enabledEl.checked : false;
-                const aggregateCandidates = routingChain.map((c) => ({account: c.account, model: c.model}));
-                try {
-                    const response = await fetch(API_BASE + '/routing', {
-                        method: 'POST',
-                        headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify({aggregateEnabled, aggregateCandidates})
-                    });
-                    const data = await response.json();
-                    if (response.ok) {
-                        showToast(data.message || '已保存');
-                        loadModels();
-                    } else {
-                        showToast(data.error || '保存失败', 'error');
-                    }
-                } catch (error) {
-                    showToast('保存失败: ' + error.message, 'error');
+            /** 加号展开/收起添加区；传入 false 可强制收起 */
+            function toggleRoutingAddForm(forceOpen) {
+                const form = document.getElementById('routingAddForm');
+                const toggle = document.getElementById('routingAddToggle');
+                if (!form) return;
+                const willOpen = typeof forceOpen === 'boolean' ? forceOpen : form.style.display === 'none';
+                form.style.display = willOpen ? 'flex' : 'none';
+                if (toggle) toggle.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+            }
+
+            /**
+             * 自动保存：每次改动立即提交当前快照；
+             * 连续改动（快速拖动/连点）时串行发送，只补发最新状态，避免旧请求后到覆盖新顺序。
+             */
+            function saveRoutingConfig() {
+                routingSaveDirty = true;
+                if (!routingSavePromise) {
+                    routingSavePromise = (async () => {
+                        try {
+                            while (routingSaveDirty) {
+                                routingSaveDirty = false;
+                                const enabledEl = document.getElementById('aggregateEnabledInput');
+                                const aggregateEnabled = enabledEl ? enabledEl.checked : false;
+                                const aggregateCandidates = routingChain.map((c) => ({account: c.account, model: c.model}));
+                                try {
+                                    const response = await fetch(API_BASE + '/routing', {
+                                        method: 'POST',
+                                        headers: {'Content-Type': 'application/json'},
+                                        body: JSON.stringify({aggregateEnabled, aggregateCandidates})
+                                    });
+                                    const data = await response.json();
+                                    if (response.ok) {
+                                        showToast(data.message || '已保存');
+                                        if (routingAppliedEnabled !== aggregateEnabled) {
+                                            routingAppliedEnabled = aggregateEnabled;
+                                            loadModels();
+                                        }
+                                    } else {
+                                        showToast(data.error || '保存失败', 'error');
+                                    }
+                                } catch (error) {
+                                    showToast('保存失败: ' + error.message, 'error');
+                                }
+                            }
+                        } finally {
+                            routingSavePromise = null;
+                        }
+                    })();
                 }
+                return routingSavePromise;
             }
 
             /**
