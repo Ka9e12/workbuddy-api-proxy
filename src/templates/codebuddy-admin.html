@@ -1842,7 +1842,8 @@
                                           cred.index +
                                           ')">重置状态</button>'
                                         : '';
-                                // 测试模型：逐个模型发一次最小请求，只读探测，不影响调度
+                                // 测试模型：逐个模型发一次最小请求；不推进失败计数，
+                                // 但探测出额度用完会记成模型锁，方便在账号右侧看到还要锁多久
                                 //
                                 // 只传下标，不传账号名：账号名来自上游，可能含引号，
                                 // 塞进 onclick 的字符串字面量里很容易把属性截断
@@ -3779,6 +3780,8 @@
                                         '测试时间 ' + new Date().toLocaleTimeString('zh-CN') +
                                         ' · 6004/11102 这类「用量超限」通常是临时的，过几分钟可以重测</div>';
                                     summaryEl.innerHTML = text;
+                                    // 探测可能新记/解除了模型锁，刷新一次账号列表让徽标立刻更新
+                                    loadCredentials();
                                     startBtn.style.display = 'inline-flex';
                                     startBtn.textContent = '重新测试';
                                 } else if (eventName === 'error') {

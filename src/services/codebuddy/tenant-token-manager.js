@@ -1182,6 +1182,24 @@ class TenantTokenManager {
     }
 
     /**
+     * 解除单个模型的冷却（探测确认该模型已可用时用）
+     * quota 锁会落盘，解除后必须同步写盘，否则重启会复活。
+     * @param {number} index - 凭证索引
+     * @param {string} model - 模型名
+     * @returns {boolean} 是否清掉了一条记录
+     */
+    clearModelCooldown(index, model) {
+        if (!model || !Number.isInteger(index)) return false;
+        const key = `${index}:${model}`;
+        const rec = this.modelCooldowns.get(key);
+        if (!rec) return false;
+        this.modelCooldowns.delete(key);
+        this.modelSoftStreaks.delete(key);
+        if (rec.source === 'quota') this.saveState();
+        return true;
+    }
+
+    /**
      * 记录一次模型级 429 软冷却（不污染账号其它模型）
      * 有上游重置时刻则对齐墙钟；否则按连续次数指数退避并封顶 SOFT_RATE_MAX。
      * 处于模型冷却中的兜底探测（fromFallback）不推进连续计数。

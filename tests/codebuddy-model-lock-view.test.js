@@ -21,7 +21,7 @@ async function withManager(count, run, options = {}) {
                 JSON.stringify({bearer_token: `t${i}`, user_id: `u${i}`, created_at: now, expires_in: 999999})
             );
         }
-        await run(new TenantTokenManager(dir, options));
+        await run(new TenantTokenManager(dir, options), dir);
     } finally {
         await rm(dir, {recursive: true, force: true});
     }
@@ -74,5 +74,33 @@ test('多模型冷却按剩余时间升序排列', async () => {
         tm.markModelCooldown(0, 'fast', 10000);
         const models = tm.getCredentialsInfo()[0].modelCooldowns.map((c) => c.model);
         assert.deepEqual(models, ['fast', 'slow']);
+    });
+});
+
+test('clearModelCooldown 解除模型锁并同步落盘', async () => {
+    await withManager(1, async (tm, dir) => {
+        tm.markModelCooldown(0, 'deepseek-v4.1-flash', 0, {resetAt: Date.now() + 3600000, source: 'quota'});
+        assert.equal(tm.isModelCooled(0, 'deepseek-v4.1-flash'), true);
+        assert.equal(tm.clearModelCooldown(0, 'deepseek-v4.1-flash'), true);
+        assert.equal(tm.isModelCooled(0, 'deepseek-v4.1-flash'), false);
+        const reloaded = new TenantTokenManager(dir);
+        assert.equal(reloaded.isModelCooled(0, 'deepseek-v4.1-flash'), false);
+    });
+});
+
+test('clearModelCooldown 对不存在的锁返回 false', async () => {
+    await withManager(1, (tm) => {
+        assert.equal(tm.clearModelCooldown(0, 'no-such-model'), false);
+    });
+});
+
+test('quota 模型锁带出 resetAt 与 source，供面板显示重置时间', async () => {
+    await withManager(1, (tm) => {
+        const resetAt = Date.now() + 3600000;
+        tm.markModelCooldown(0, 'deepseek-v4.1-flash', 0, {resetAt, source: 'quota'});
+        const lock = tm.getCredentialsInfo()[0].modelCooldowns[0];
+        assert.equal(lock.resetAt, resetAt);
+        assert.equal(lock.source, 'quota');
+        assert.ok(lock.remainingMs > 0);
     });
 });

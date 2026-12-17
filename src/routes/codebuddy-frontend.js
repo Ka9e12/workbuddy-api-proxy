@@ -509,7 +509,8 @@ async function handleCredentialModels(req, res, url) {
  * **models 必须显式传入**：每次探测都是一次真实的上游调用，会按输入 token 计费。
  * 让用户先勾选要测哪几个，成本才在他的控制范围内；默认测全部会在不知情的情况下花钱。
  *
- * 两条纪律都写在 model-probe.js 里：只读探测（不碰冷却/计数）、低并发（避免自己触发 11128）。
+ * 两条纪律都写在 model-probe.js 里：探测本身不推进失败计数/轮换，低并发（避免自己触发 11128）。
+ * 路由层会把探测出的 quota（6004）同步成模型锁，面板账号右侧才能显示还要锁多久。
  *
  * body: {index: number, models: string[], concurrency?: number}
  */
@@ -578,7 +579,7 @@ async function handleTestCredentialModels(req, res) {
             onResult: (result, done, total) => {
                 // 探测响应里若带了上游 usage.quota，顺手记成该账号的权威额度窗口：
                 // 从未被调度到的账号（如优先级靠后的国际站号）也能在面板上看到上游百分比，
-                // 不必一直退回本地 5000 万 token 估算。只写额度展示数据，不碰冷却/失败计数。
+                // 不必一直退回本地 5000 万 token 估算。这里只写额度展示数据。
                 if (result.quota) {
                     try {
                         credentialStore.noteQuotaWindow({
@@ -616,6 +617,21 @@ async function handleTestCredentialModels(req, res) {
                     }
                 } catch (err) {
                     logger.debug(`记录探测权限失败: ${err.message}`);
+                }
+                // 探测出 6004（今日额度用完）说明该账号这个模型确实被上游锁了，
+                // 记成模型级 quota 锁：面板账号右侧会显示剩余时间，调度也会跳过它；
+                // 测通则解除之前的锁，避免用户重测后还挂着旧锁。
+                try {
+                    if (result.status === 'quota') {
+                        manager.markModelCooldown(index, result.model, manager.constructor.MODEL_COOLDOWN, {
+                            resetAt: result.resetAt || 0,
+                            source: 'quota'
+                        });
+                    } else if (result.status === 'ok') {
+                        manager.clearModelCooldown(index, result.model);
+                    }
+                } catch (err) {
+                    logger.debug(`记录探测模型锁失败: ${err.message}`);
                 }
                 // 进度信息照常推给面板
                 sendEvent('result', {...result, done, total});
