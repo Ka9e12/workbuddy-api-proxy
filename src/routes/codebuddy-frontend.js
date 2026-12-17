@@ -1372,9 +1372,9 @@ export async function routeCodebuddyFrontend(req, res) {
             if (body.aggregateCandidates !== undefined) patch.aggregateCandidates = body.aggregateCandidates;
             if (body.aggregateModel !== undefined) patch.aggregateModel = body.aggregateModel;
             const config = setRoutingConfig(patch);
-            return sendJson(res, 200, {message: '路由策略已保存', config});
+            return sendJson(res, 200, {message: '自动路由已保存', config});
         } catch (error) {
-            logger.error('保存路由策略失败:', error);
+            logger.error('保存自动路由配置失败:', error);
             return sendJson(res, 500, {error: error.message});
         }
     }

@@ -1585,14 +1585,14 @@
                 </div>
 
                 <div class="card">
-                    <h2>路由策略</h2>
+                    <h2>自动路由</h2>
                     <p style="font-size:0.8rem;color:#6b7280;margin:-6px 0 12px;">
-                        开启聚合模型后，模型列表会出现 <code>auto-route</code>。客户端请求它时，按下方顺序依次尝试「账号 × 模型」，某个组合失败（冷却/无权限/上游报错）自动切到下一个。
+                        开启后，模型列表里会多出一个 <code>auto-route</code>。请求它时按下方顺序逐个尝试，失败就换下一个。
                     </p>
                     <div class="config-row">
                         <div class="config-label">
-                            启用聚合模型
-                            <p>关闭后 <code>auto-route</code> 不出现在模型列表，也不接受聚合路由</p>
+                            启用 <code>auto-route</code>
+                            <p>关闭后，模型列表里看不到它，请求它也不会被处理</p>
                         </div>
                         <div class="config-control">
                             <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;">
@@ -1602,17 +1602,17 @@
                     </div>
                     <div class="config-row" style="display:block;">
                         <div class="config-label" style="margin-bottom:8px;">
-                            候选顺序链
-                            <p>按住 ⠿ 拖动调整尝试顺序；排在前面的「账号 × 模型」优先尝试</p>
+                            尝试顺序
+                            <p>从上到下依次尝试，拖动 ⠿ 可以调整顺序</p>
                         </div>
                         <div id="routingChainList"><div class="empty-state"><p>加载中...</p></div></div>
                         <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap;">
                             <select id="routingAddAccount" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
                             <select id="routingAddModel" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
-                            <button class="btn btn-secondary btn-small" onclick="addRoutingCandidate()">+ 添加候选</button>
+                            <button class="btn btn-secondary btn-small" onclick="addRoutingCandidate()">+ 添加</button>
                         </div>
                     </div>
-                    <button class="btn btn-primary btn-small" onclick="saveRoutingConfig()">保存路由策略</button>
+                    <button class="btn btn-primary btn-small" onclick="saveRoutingConfig()">保存</button>
                 </div>
 
                 <div class="card">
@@ -2302,7 +2302,7 @@
                     renderRoutingChain();
                     loadRoutingCandidates();
                 } catch (error) {
-                    showToast('加载路由策略失败: ' + error.message, 'error');
+                    showToast('加载自动路由失败: ' + error.message, 'error');
                 }
             }
 
@@ -2363,7 +2363,7 @@
                 const listEl = document.getElementById('routingChainList');
                 if (!listEl) return;
                 if (routingChain.length === 0) {
-                    listEl.innerHTML = '<div class="empty-state"><p>暂无候选，从下方选择「账号 × 模型」添加</p></div>';
+                    listEl.innerHTML = '<div class="empty-state"><p>还没有配置，从下方选择账号和模型添加</p></div>';
                     return;
                 }
                 // 账号文件名 → 展示名
@@ -2474,13 +2474,13 @@
                     });
                     const data = await response.json();
                     if (response.ok) {
-                        showToast(data.message || '路由策略已保存');
+                        showToast(data.message || '已保存');
                         loadModels();
                     } else {
                         showToast(data.error || '保存失败', 'error');
                     }
                 } catch (error) {
-                    showToast('保存路由策略失败: ' + error.message, 'error');
+                    showToast('保存失败: ' + error.message, 'error');
                 }
             }
 
@@ -3056,7 +3056,7 @@
                 }
 
                 const REALM_META = {
-                    aggregate: {label: '自动路由', host: '聚合模型'},
+                    aggregate: {label: '自动路由', host: 'auto-route'},
                     cn: {label: '国内站', host: 'copilot.tencent.com'},
                     intl: {label: '国际站', host: 'www.codebuddy.ai'}
                 };
