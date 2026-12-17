@@ -646,11 +646,6 @@
                 background: #fbfcff;
                 border: 1px solid #e8ecf6;
                 border-radius: 10px;
-                transition: border-color 0.2s ease, box-shadow 0.2s ease;
-            }
-            .guide-step:hover {
-                border-color: #c7d2fe;
-                box-shadow: 0 4px 14px rgba(102, 126, 234, 0.08);
             }
             .guide-step-num {
                 width: 30px;
@@ -815,6 +810,24 @@
                 flex-basis: 100%;
                 color: #6b7280;
                 font-size: 0.78rem;
+            }
+            .guide-address-copy {
+                flex-shrink: 0;
+                width: 26px;
+                height: 26px;
+                padding: 0;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                background: #dbeafe;
+                color: #1e40af;
+                border: none;
+                border-radius: 6px;
+                font-size: 0.78rem;
+                cursor: pointer;
+            }
+            .guide-address-copy:hover {
+                background: #bfdbfe;
             }
             @media (max-width: 640px) {
                 .guide-step {
@@ -1664,8 +1677,8 @@
                         <div class="guide-step">
                             <div class="guide-step-num">2</div>
                             <div class="guide-step-body">
-                                <div class="guide-step-title">Anthropic 协议 · Claude Code / Claude Desktop</div>
-                                <div class="guide-step-desc">编辑 <code>~/.claude/settings.json</code>，写入下面的配置。推荐使用 <code>ANTHROPIC_AUTH_TOKEN</code>，也兼容 <code>ANTHROPIC_API_KEY</code>；模型名会原样透传给上游，包括 <code>sonnet[1m]</code>、<code>opus[1m]</code>、<code>deepseek-v4-pro[1m]</code> 等变体。</div>
+                                <div class="guide-step-title">Anthropic 协议 · Claude Code / Claude Desktop / DeepSeek Harness</div>
+                                <div class="guide-step-desc">以 Claude Code 为例，编辑 <code>~/.claude/settings.json</code>，写入下面的配置；其他支持自定义 Base URL 的 Anthropic 客户端同理。推荐使用 <code>ANTHROPIC_AUTH_TOKEN</code>，也兼容 <code>ANTHROPIC_API_KEY</code>；模型名会原样透传给上游，包括 <code>sonnet[1m]</code>、<code>opus[1m]</code>、<code>deepseek-v4-pro[1m]</code> 等变体。</div>
                                 <div class="guide-code-block">
                                     <button class="btn-icon guide-copy-btn" onclick="copyGuideConfig()" title="复制">📋</button>
                                     <pre id="guideConfigCode"></pre>
@@ -1706,11 +1719,13 @@
                                     <div class="guide-address-row">
                                         <span class="guide-address-tag">本机</span>
                                         <code id="guideLocalBase"></code>
+                                        <button class="btn-icon guide-address-copy" onclick="copyGuideAddress('guideLocalBase')" title="复制本机地址">📋</button>
                                         <span class="guide-address-hint">OpenAI / Responses 用 <code>/codebuddy/v1</code>，Anthropic 用 <code>/codebuddy/anthropic</code>。</span>
                                     </div>
                                     <div class="guide-address-row" id="guideLanRow" style="display:none">
                                         <span class="guide-address-tag">其他设备</span>
                                         <code id="guideLanBase"></code>
+                                        <button class="btn-icon guide-address-copy" onclick="copyGuideAddress('guideLanBase')" title="复制局域网地址">📋</button>
                                         <span class="guide-address-hint">手机或另一台电脑请改用这个地址；它由校园网 DHCP 分配，换网络会变。要固定地址可用 Tailscale 并设置 <code>PUBLIC_HOST</code>。</span>
                                     </div>
                                 </div>
@@ -3959,6 +3974,12 @@
             function copyGuideResponsesUrl() {
                 const el = document.getElementById('guideResponsesUrl');
                 if (!el) return;
+                copyGuideText(el.textContent);
+            }
+
+            function copyGuideAddress(id) {
+                const el = document.getElementById(id);
+                if (!el || !el.textContent) return;
                 copyGuideText(el.textContent);
             }
 
