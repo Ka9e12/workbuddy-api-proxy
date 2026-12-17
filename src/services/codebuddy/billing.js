@@ -14,7 +14,7 @@
  * - 积分精确值优先取 Precise 字段（含小数），仅对"当前周期"（Cycle）额度求和。
  * - 签到幂等：以当日 checkin_date 持久化为准，避免重复签到；失败按冷却间隔重试。
  * - 签到同时支持国内站与国际站：国内站走腾讯云计费签到接口，国际站走
- *   billing-intl.js 的每日签到 + 每日活跃奖励链路；企业站跳过。
+ *   billing-intl.js 的每日签到接口；企业站跳过。
  */
 
 import {readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync} from 'fs';
@@ -795,7 +795,7 @@ export function saveSchedulePolicy(policy) {
 
 /**
  * 遍历所有凭证执行签到（幂等：本地 checkinDate 日粒度 + performCheckin 内部再查上游）
- * 国内站走国内签到；国际站走每日签到 + 每日活跃奖励。
+ * 国内站走国内签到；国际站走每日签到。
  * @param {Object} [opts]
  * @param {boolean} [opts.force=false] - true 时忽略"启动自动签到"开关门控
  *   （供独立定时脚本使用：定时任务本身就是显式意图，不应再受启动开关限制）
@@ -831,9 +831,8 @@ export async function checkinAllDomestic({force = false, onItem, shouldStop} = {
         const cred = credentials[i];
         const userId = cred.user_id || 'unknown';
         const rec = state[userId] || {};
-        // 今日已签，跳过；国际站还要活跃链路也完成才算今日任务结束
-        const intl = isIntl(cred);
-        if (rec.checkinDate === today && (!intl || rec.intlActivityDate === today)) {
+        // 今日已签，跳过
+        if (rec.checkinDate === today) {
             const skipped = {userId, checked: true, message: '今日已签到，跳过'};
             results.push(skipped);
             emit(skipped, i);
@@ -841,16 +840,11 @@ export async function checkinAllDomestic({force = false, onItem, shouldStop} = {
         }
 
         try {
-            // 国际站：今日活跃已完成但签到奖励尚未确认时，只补领奖励，不重跑活跃链路
-            const result =
-                intl && rec.intlActivityDate === today
-                    ? await performIntlDaily(cred, {skipActivity: true})
-                    : await performCheckin(cred);
+            const result = await performCheckin(cred);
             const item = {userId, checked: result.checked, message: result.message};
             const nextRec = {...rec, lastCheckinResult: item.message};
             // 国际站：claimOk=false 表示每日奖励未确认领取，不写 checkinDate，留待同日重试
             if (result.claimOk === undefined || result.claimOk) nextRec.checkinDate = today;
-            if (result.activityDone) nextRec.intlActivityDate = today;
             state[userId] = nextRec;
             results.push(item);
             touched.add(userId);
@@ -890,7 +884,7 @@ export async function checkinOnStartup() {
 export async function queryAllBillingStatus() {
     const state = loadBillingState();
     const today = cnToday();
-    // 国内站 + 国际站：积分两边都有，签到两边都支持（国际站另有每日活跃奖励）
+    // 国内站 + 国际站：积分两边都有，签到两边都支持
     const credentials = getBillableCredentials();
     const results = [];
 
@@ -899,7 +893,7 @@ export async function queryAllBillingStatus() {
         const rec = state[userId] || {};
         const intl = isIntl(cred);
         const domestic = isDomestic(cred);
-        // 国际站现在也支持签到 + 每日活跃奖励
+        // 国内个人站与国际站都支持签到
         const supportsCheckin = domestic || intl;
         const entry = {
             userId,

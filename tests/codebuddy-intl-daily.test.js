@@ -14,12 +14,8 @@ import {
     isAccountRestricted,
     isUnapprovedChannel,
     claimLabel,
-    buildReportEvent,
     detectIntlActivity,
     claimIntlDaily,
-    reportIntlActivity,
-    keepaliveIntl,
-    createWebConversationIntl,
     performIntlDaily
 } from '../src/services/codebuddy/billing-intl.js';
 import {performCheckin, checkinAllDomestic, queryAllBillingStatus, getIntlCredentials} from '../src/services/codebuddy/billing.js';
@@ -81,10 +77,6 @@ function statusRoutes(overrides = {}) {
     return {
         'POST /billing/meter/checkin-activity-status': () => ({code: 0, data: {active: true, today_checked_in: false}}),
         'POST /v2/billing/meter/daily-checkin': () => ({code: 0, data: {credit: 50}}),
-        'POST /v2/report': () => ({code: 0}),
-        'GET /activity/growth/streak': () => ({code: 0, data: {streak: {days: 3}}}),
-        'POST /v2/chat/completions': () => ({status: 200, body: 'data: ok\n\n', contentType: 'text/event-stream'}),
-        'POST /console/as/conversations/': () => ({code: 0, data: {id: 'c1'}}),
         ...overrides
     };
 }
@@ -111,14 +103,6 @@ test('风控判定：11140 / 11-128 识别', () => {
     assert.equal(isUnapprovedChannel(400, 'illegal api invocation from an unapproved channel'), true);
     assert.equal(claimLabel(41000, ''), '活动未开始或已结束');
     assert.equal(claimLabel(401, ''), '登录状态失效，请重新登录');
-});
-
-test('report 事件含 userId 与 chat_request_send 字段', () => {
-    const ev = buildReportEvent('u1');
-    assert.equal(ev.eventCode, 'chat_request_send');
-    assert.equal(ev.userId, 'u1');
-    assert.equal(ev.agentType, 'conversation');
-    assert.ok(ev.conversationId.startsWith('wbintl-'));
 });
 
 test('detectIntlActivity 解析 active / today_checked_in / 未开放', async () => {
@@ -159,74 +143,31 @@ test('claimIntlDaily：成功带积分数；重复领取按已完成；活动结
     });
 });
 
-test('reportIntlActivity 上报后回读连登天数；缺 uid 时跳过', async () => {
-    await withMock(statusRoutes(), async ({origin}) => {
-        const r = await reportIntlActivity(intlCred(origin));
-        assert.equal(r.ok, true);
-        assert.match(r.note, /连登 3 天/);
-    });
-    const r = await reportIntlActivity({bearer_token: 'no-jwt', domain: 'www.workbuddy.ai'});
-    assert.equal(r.ok, false);
-    assert.match(r.note, /缺少账号 uid/);
-});
-
-test('keepaliveIntl 遇 403 换下一个模型，最终 200 成功', async () => {
-    const seenModels = [];
-    await withMock(statusRoutes({
-        'POST /v2/chat/completions': ({body}) => {
-            seenModels.push(body.model);
-            if (seenModels.length === 1) return {status: 403, body: {code: 403, msg: 'forbidden'}};
-            return {status: 200, body: 'data: ok\n\n', contentType: 'text/event-stream'};
-        }
-    }), async ({origin}) => {
-        const r = await keepaliveIntl(intlCred(origin));
-        assert.equal(r.ok, true);
-        assert.equal(seenModels.length, 2);
-    });
-});
-
-test('keepaliveIntl 命中 11-128 抛 IntlRiskError', async () => {
-    await withMock(statusRoutes({
-        'POST /v2/chat/completions': () => ({status: 400, body: {code: '11-128', msg: 'unapproved channel'}})
-    }), async ({origin}) => {
-        await assert.rejects(() => keepaliveIntl(intlCred(origin)), (err) => err.name === 'IntlRiskError' && err.kind === 'channel');
-    });
-});
-
-test('createWebConversationIntl 缺 uid 失败；有 uid 成功', async () => {
-    await withMock(statusRoutes(), async ({origin}) => {
-        const r = await createWebConversationIntl(intlCred(origin));
-        assert.equal(r.ok, true);
-        assert.equal(r.note, '网页会话已创建');
-    });
-    const r = await createWebConversationIntl({bearer_token: 'no-jwt', domain: 'www.workbuddy.ai'});
-    assert.equal(r.ok, false);
-});
-
-test('performIntlDaily：活动开放未领取时领取并跑完活跃三步', async () => {
+test('performIntlDaily：活动开放未领取时只探测并领取，不代报活跃', async () => {
     await withMock(statusRoutes(), async ({origin, seen}) => {
         const r = await performIntlDaily(intlCred(origin));
         assert.equal(r.checked, true);
         assert.equal(r.claimOk, true);
-        assert.equal(r.activityDone, true);
         assert.equal(r.dailyCredit, 50);
+        assert.equal(r.message, '领取成功 +50');
         assert.ok(seen.some((s) => s.url === '/v2/billing/meter/daily-checkin'));
-        assert.ok(seen.some((s) => s.url === '/v2/report'));
-        assert.ok(seen.some((s) => s.url === '/v2/chat/completions'));
-        assert.ok(seen.some((s) => s.url === '/console/as/conversations/'));
+        assert.equal(seen.some((s) => s.url === '/v2/report'), false);
+        assert.equal(seen.some((s) => s.url === '/v2/chat/completions'), false);
+        assert.equal(seen.some((s) => s.url === '/console/as/conversations/'), false);
+        assert.equal(seen.some((s) => s.url === '/activity/growth/streak'), false);
     });
 });
 
-test('performIntlDaily：活动未开放时不领取，但活跃链路仍执行', async () => {
+test('performIntlDaily：活动未开放时不领取，也不报活跃', async () => {
     await withMock(statusRoutes({
         'POST /billing/meter/checkin-activity-status': () => ({status: 200, body: {code: 0, data: {active: false, today_checked_in: false}}})
     }), async ({origin, seen}) => {
         const r = await performIntlDaily(intlCred(origin));
         assert.equal(r.checked, false);
         assert.equal(r.claimOk, false);
-        assert.equal(r.activityDone, true);
         assert.equal(seen.some((s) => s.url === '/v2/billing/meter/daily-checkin'), false);
-        assert.match(r.message, /活跃链路已更新/);
+        assert.equal(r.message, '活动已关闭');
+        assert.equal(seen.some((s) => s.url === '/v2/report'), false);
     });
 });
 
@@ -284,11 +225,11 @@ test('queryAllBillingStatus：国际站 supportsCheckin 且查国际签到状态
     });
 });
 
-test('checkinAllDomestic：国际站今日已签但活跃未完成时仍补跑活跃；完成后记录活跃日期', async () => {
+test('checkinAllDomestic：国际站今日已签则跳过，不调用签到也不报活跃', async () => {
     const {writeFileSync, readFileSync, existsSync, unlinkSync} = await import('node:fs');
     const stateFile = join(process.cwd(), '.codebuddy', 'billing_state.json');
     const backup = existsSync(stateFile) ? readFileSync(stateFile, 'utf8') : null;
-    await withMock(statusRoutes(), async ({origin, dir}) => {
+    await withMock(statusRoutes(), async ({origin, dir, seen}) => {
         writeFileSync(join(dir, 'credentials', 'i.json'), JSON.stringify(intlCred(origin, 'u-i')));
         credentialStore.tokenManager = new TenantTokenManager(dir);
         const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
@@ -298,8 +239,12 @@ test('checkinAllDomestic：国际站今日已签但活跃未完成时仍补跑�
         }));
         const res = await checkinAllDomestic({force: true});
         assert.equal(res.length, 1);
+        assert.equal(res[0].checked, true);
+        assert.match(res[0].message, /今日已签到/);
+        assert.equal(seen.length, 0);
         const state = JSON.parse(readFileSync(stateFile, 'utf8'));
-        assert.equal(state['u-i'].intlActivityDate, today);
+        assert.equal(state['u-i'].checkinDate, today);
+        assert.equal(state['u-i'].intlActivityDate, undefined);
     });
     if (backup === null) {
         if (existsSync(stateFile)) unlinkSync(stateFile);
