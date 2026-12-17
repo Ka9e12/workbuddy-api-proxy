@@ -123,6 +123,7 @@ export function classifyModelVendor(id, name) {
  * 厂商的展示名与排序（面板和控制台共用，避免两处名字/顺序不一致）
  */
 export const VENDOR_META = {
+    auto: {label: '自动路由', order: 5},
     deepseek: {label: 'DeepSeek', order: 10},
     gpt: {label: 'GPT', order: 20},
     gemini: {label: 'Gemini', order: 30},

@@ -830,7 +830,7 @@ async function handleOpenAIModels(req, res) {
                 id: aggregateModel,
                 object: 'model',
                 created: Math.floor(Date.now() / 1000),
-                owned_by: 'codebuddy',
+                owned_by: 'auto',
                 name: 'Auto'
             });
         }
@@ -1250,7 +1250,7 @@ async function handleAnthropicModels(req, res) {
                 id: aggregateModel,
                 object: 'model',
                 created: 0,
-                owned_by: 'codebuddy',
+                owned_by: 'auto',
                 name: 'Auto',
                 capabilities: {}
             });

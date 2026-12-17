@@ -1508,7 +1508,7 @@
                         </div>
                         <div class="config-control">
                             <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;">
-                                <input type="checkbox" id="aggregateEnabledInput" style="margin:0;"> 启用
+                                <input type="checkbox" id="aggregateEnabledInput" style="margin:0;" onchange="saveRoutingConfig()"> 启用
                             </label>
                         </div>
                     </div>
@@ -2369,8 +2369,12 @@
                         body: JSON.stringify({aggregateEnabled, aggregateCandidates})
                     });
                     const data = await response.json();
-                    if (response.ok) showToast(data.message || '路由策略已保存');
-                    else showToast(data.error || '保存失败', 'error');
+                    if (response.ok) {
+                        showToast(data.message || '路由策略已保存');
+                        loadModels();
+                    } else {
+                        showToast(data.error || '保存失败', 'error');
+                    }
                 } catch (error) {
                     showToast('保存路由策略失败: ' + error.message, 'error');
                 }
@@ -2948,6 +2952,7 @@
                 }
 
                 const REALM_META = {
+                    aggregate: {label: '自动路由', host: '聚合模型'},
                     cn: {label: '国内站', host: 'copilot.tencent.com'},
                     intl: {label: '国际站', host: 'www.codebuddy.ai'}
                 };

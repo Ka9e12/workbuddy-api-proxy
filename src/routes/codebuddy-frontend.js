@@ -30,7 +30,7 @@ import {
 import {getCodebuddyBaseUrl, getCodebuddyBaseUrlOptions, getEnterpriseBaseUrls, BLOCKED_DOMAINS, isPersonalHost, CODEBUDDY_CLI_VERSION, VENDOR_META, VENDOR_ORDER} from '../services/codebuddy/config.js';
 import {gatherAllStats, broadcast, isClusterMode, getCurrentPort} from '../utils/cluster-broadcaster.js';
 import {getRecommendedBaseUrl, getLanBaseUrl} from '../utils/access-host.js';
-import {getRoutingConfig, setRoutingConfig} from '../services/codebuddy/routing-config.js';
+import {getRoutingConfig, setRoutingConfig, isAggregateEnabled, getAggregateModel} from '../services/codebuddy/routing-config.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -289,6 +289,34 @@ async function handleModels(req, res) {
     // 固定展示顺序：国内站在前
     const order = {cn: 0, intl: 1};
     realms.sort((a, b) => (order[a.realm] ?? 9) - (order[b.realm] ?? 9));
+
+    // 聚合模型：开启后单独作为一个「自动路由」分组展示，不归属任何厂商或站点
+    if (isAggregateEnabled()) {
+        const aggregateModel = getAggregateModel();
+        realms.unshift({
+            realm: 'aggregate',
+            models: [{
+                id: aggregateModel,
+                name: 'Auto',
+                vendor: 'auto',
+                credits: '',
+                creditsValue: null,
+                maxInputTokens: 0,
+                maxOutputTokens: 0,
+                supportsToolCall: false,
+                supportsImages: false,
+                supportsReasoning: false,
+                blocked: false,
+                blockedReason: '',
+                blockedKind: null,
+                quotaNote: ''
+            }],
+            usableCount: 1,
+            blockedCount: 0,
+            fromCache: false,
+            error: null
+        });
+    }
 
     // 平铺数组保留给不认识 realms 的调用方；realms 是给面板分组用的
     const models = realms.flatMap((r) => r.models);
