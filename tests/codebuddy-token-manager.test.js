@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, rm, mkdir, writeFile} from 'node:fs/promises';
+import {mkdtemp, rm, mkdir, writeFile, readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {TenantTokenManager} from '../src/services/codebuddy/tenant-token-manager.js';
@@ -19,7 +19,7 @@ async function withManager(count, run, options = {}) {
                 JSON.stringify({bearer_token: `t${i}`, user_id: `u${i}`, created_at: now, expires_in: 999999})
             );
         }
-        await run(new TenantTokenManager(dir, options));
+        await run(new TenantTokenManager(dir, options), dir);
     } finally {
         await rm(dir, {recursive: true, force: true});
     }
@@ -204,5 +204,74 @@ test('模型级冷却时 getNextCredential 跳过该模型对应凭证', async (
         tm.markModelCooldown(idx, 'glm-5.1', 60000);
         const next = tm.getNextCredential({sessionKey: 'm', model: 'glm-5.1'});
         assert.notEqual(next.user_id, first.user_id);
+    });
+});
+
+test('长时冷却重启后保留：模型 quota 锁与 balance 账号冷却按文件名恢复', async () => {
+    await withManager(2, async (tm, dir) => {
+        const resetAt = Date.now() + 6 * 3600 * 1000;
+        tm.markModelCooldown(1, 'deepseek-v4.1-flash', 0, {resetAt, source: 'quota'});
+        tm.markRateLimited(0, TenantTokenManager.untilNext4AM(), 'balance');
+        const reloaded = new TenantTokenManager(dir);
+        assert.equal(reloaded.isModelCooled(1, 'deepseek-v4.1-flash'), true);
+        assert.equal(reloaded.isModelCooled(1, 'hy3'), false);
+        const info = reloaded.getRateLimitInfo(0);
+        assert.equal(info.limited, true);
+        assert.equal(info.reason, 'balance');
+        // 增删凭证导致下标平移后仍按文件名命中
+        await writeFile(join(dir, 'credentials', 'c2.json'), JSON.stringify({bearer_token: 't2', user_id: 'u2'}));
+        reloaded.loadAllTokens();
+        const again = new TenantTokenManager(dir);
+        assert.equal(again.isModelCooled(1, 'deepseek-v4.1-flash'), true);
+    });
+});
+
+test('短时冷却不落盘：429 软冷却与无 resetAt 的模型锁重启后消失', async () => {
+    await withManager(2, async (tm, dir) => {
+        tm.saveState();
+        tm.markRateLimited(0, 600000, 'soft');
+        tm.markModelCooldown(1, 'glm-5.1', 60000);
+        const state = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8'));
+        assert.equal(state.cooldowns['c0.json'], undefined);
+        assert.equal(state.cooldowns['c1.json'], undefined);
+        const reloaded = new TenantTokenManager(dir);
+        assert.equal(reloaded.isRateLimited(0), false);
+        assert.equal(reloaded.isModelCooled(1, 'glm-5.1'), false);
+    });
+});
+
+test('重置冷却与删除凭证后落盘同步：磁盘上的长时锁不会复活', async () => {
+    await withManager(2, async (tm, dir) => {
+        tm.markModelCooldown(0, 'glm-5.1', 0, {resetAt: Date.now() + 3600000});
+        tm.markRateLimited(1, TenantTokenManager.untilNext4AM(), 'balance');
+        tm.resetRateLimit(0);
+        tm.deleteCredential(1);
+        const reloaded = new TenantTokenManager(dir);
+        assert.equal(reloaded.isModelCooled(0, 'glm-5.1'), false);
+        assert.equal(reloaded.isRateLimited(0), false);
+    });
+});
+
+test('损坏或过期的持久化冷却在加载时丢弃', async () => {
+    await withManager(1, async (tm, dir) => {
+        const state = {
+            cooldowns: {
+                'c0.json': {
+                    account: {expiry: Date.now() - 1000, reason: 'balance'},
+                    models: {
+                        'old-model': {expiry: Date.now() - 1000, resetAt: Date.now() - 1000},
+                        'far-model': {expiry: Date.now() + 30 * 24 * 3600 * 1000, resetAt: Date.now() + 30 * 24 * 3600 * 1000},
+                        'ok-model': {expiry: Date.now() + 3600000, resetAt: Date.now() + 3600000}
+                    }
+                },
+                'missing.json': {models: {'x': {expiry: Date.now() + 3600000}}}
+            }
+        };
+        await writeFile(join(dir, 'state.json'), JSON.stringify(state));
+        const reloaded = new TenantTokenManager(dir);
+        assert.equal(reloaded.isRateLimited(0), false);
+        assert.equal(reloaded.isModelCooled(0, 'old-model'), false);
+        assert.equal(reloaded.isModelCooled(0, 'far-model'), false);
+        assert.equal(reloaded.isModelCooled(0, 'ok-model'), true);
     });
 });

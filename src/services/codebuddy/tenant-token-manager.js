@@ -128,6 +128,8 @@ class TenantTokenManager {
     static DEMOTE_WINDOW = 30 * 60 * 1000;
     /** 模型级冷却默认时长（5 分钟） */
     static MODEL_COOLDOWN = 5 * 60 * 1000;
+    /** 落盘长时冷却的最长有效期（7 天），超出视为脏数据丢弃 */
+    static PERSISTED_COOLDOWN_MAX = 7 * 24 * 60 * 60 * 1000;
     /** 会话粘性绑定默认 TTL（30 分钟） */
     static AFFINITY_TTL = 30 * 60 * 1000;
     /** 兼容旧常量：默认冷却时长（等价于软冷却基数） */
@@ -423,6 +425,47 @@ class TenantTokenManager {
                         }
                     }
                 }
+
+                // 长时冷却按文件名恢复：上游给了重置时刻的模型级 quota 锁、余额不足到次日 04:00。
+                // 重启后不必再撞一次 6004/402 才重新上锁；429 软冷却与各类计数仍只留内存。
+                if (state.cooldowns && typeof state.cooldowns === 'object') {
+                    const now = Date.now();
+                    const maxExpiry = now + TenantTokenManager.PERSISTED_COOLDOWN_MAX;
+                    const nameToIndex = new Map(
+                        this.credentials.map((c, i) => [basename(c.filePath), i])
+                    );
+                    for (const [filename, rec] of Object.entries(state.cooldowns)) {
+                        const idx = nameToIndex.get(filename);
+                        if (idx === undefined || !rec || typeof rec !== 'object') continue;
+                        const acct = rec.account;
+                        if (
+                            acct &&
+                            Number.isFinite(acct.expiry) &&
+                            acct.expiry > now &&
+                            acct.expiry <= maxExpiry
+                        ) {
+                            const existing = this.rateLimitedIndexes.get(idx);
+                            if (!existing || existing.expiry < acct.expiry) {
+                                this.rateLimitedIndexes.set(idx, {expiry: acct.expiry, reason: 'balance'});
+                            }
+                        }
+                        if (rec.models && typeof rec.models === 'object') {
+                            for (const [model, m] of Object.entries(rec.models)) {
+                                if (!model || !m) continue;
+                                if (!Number.isFinite(m.expiry) || m.expiry <= now || m.expiry > maxExpiry) continue;
+                                const key = `${idx}:${model}`;
+                                const existing = this.modelCooldowns.get(key);
+                                if (!existing || this._modelCooldownExpiry(existing) < m.expiry) {
+                                    this.modelCooldowns.set(key, {
+                                        expiry: m.expiry,
+                                        resetAt: Number.isFinite(m.resetAt) ? m.resetAt : null,
+                                        source: 'quota'
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
             }
         } catch (error) {
             logger.warn(`Failed to load tenant manager state: ${error.message}`);
@@ -442,6 +485,29 @@ class TenantTokenManager {
                 if (key && count > 0) sessionDeadFails[key] = count;
             }
 
+            // 只落盘长时冷却：余额冷却（到次日 04:00）与上游给了重置时刻的模型级 quota 锁。
+            // 每个凭证同一模型只存最新一条，过期条目在读取时丢弃。
+            const cooldowns = {};
+            const now = Date.now();
+            for (const [index, rec] of this.rateLimitedIndexes) {
+                if (rec?.reason !== 'balance' || !Number.isFinite(rec.expiry) || rec.expiry <= now) continue;
+                const key = this._credentialKey(index);
+                if (!key) continue;
+                (cooldowns[key] ||= {}).account = {expiry: rec.expiry, reason: 'balance'};
+            }
+            for (const [mapKey, rec] of this.modelCooldowns) {
+                const expiry = this._modelCooldownExpiry(rec);
+                if (rec?.source !== 'quota' || !rec?.resetAt) continue;
+                if (!Number.isFinite(expiry) || expiry <= now) continue;
+                const sep = String(mapKey).indexOf(':');
+                const index = Number(String(mapKey).slice(0, sep));
+                const model = String(mapKey).slice(sep + 1);
+                const key = this._credentialKey(index);
+                if (!key || !model) continue;
+                (cooldowns[key] ||= {}).models ??= {};
+                cooldowns[key].models[model] = {expiry, resetAt: rec.resetAt, source: 'quota'};
+            }
+
             const state = {
                 autoRotationEnabled: this.autoRotationEnabled,
                 currentIndex: this.currentIndex,
@@ -450,6 +516,7 @@ class TenantTokenManager {
                 disabledIndexes: this.disabledIndexes,
                 priorityOrder: this.priorityOrder,
                 sessionDeadFails,
+                cooldowns,
                 savedAt: Date.now()
             };
 
@@ -1078,6 +1145,7 @@ class TenantTokenManager {
             return;
         }
         this.rateLimitedIndexes.set(index, {expiry, reason});
+        if (reason === 'balance') this.saveState();
         const filename = basename(this.credentials[index].filePath);
         logger.warn(
             `Credential #${index} (${filename}) 冷却 ${Math.round(duration / 1000)}s [${reason}]`
@@ -1106,6 +1174,7 @@ class TenantTokenManager {
         const existingExpiry = existing ? this._modelCooldownExpiry(existing) : 0;
         if (existingExpiry >= expiry) return existingExpiry - now;
         this.modelCooldowns.set(key, {expiry, resetAt: aligned || null, source});
+        if (source === 'quota' && aligned) this.saveState();
         const filename = basename(this.credentials[index].filePath);
         const how = aligned ? `对齐上游重置时刻 ${new Date(aligned).toISOString()}` : `${Math.round((expiry - now) / 1000)}s`;
         logger.warn(`Credential #${index} (${filename}) 模型 ${model} 冷却 ${how}`);
@@ -1453,9 +1522,10 @@ class TenantTokenManager {
             if (pos >= 0) {
                 this.disabledIndexes.splice(pos, 1);
                 wasDisabled = true;
-                this.saveState();
             }
         }
+        // 冷却里含落盘的长时锁（balance/quota），重置后必须同步落盘，否则重启会复活
+        this.saveState();
 
         logger.info(
             `Credential #${index} 状态已重置 (限速=${wasRateLimited}, 禁用=${wasDisabled})`
@@ -1609,6 +1679,8 @@ class TenantTokenManager {
             this._shiftRateLimitedIndexes(index);
 
             this.loadAllTokens();
+            // 平移后的冷却按新下标对应的文件名重新落盘
+            this.saveState();
             broadcast('codebuddy-credentials-changed').catch(() => {});
             return true;
         } catch (error) {
