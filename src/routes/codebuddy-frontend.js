@@ -385,7 +385,9 @@ async function handleRoutingCandidates(req, res) {
         const item = {
             index,
             account,
-            email: data.user_info?.email || data.email || '',
+            // 展示名与凭证列表保持一致：国内站没有 email，用 user_id（如 13800000000）
+            email: data.user_info?.email || data.user_id || data.email || '',
+            userId: data.user_id || '',
             name: data.user_info?.name || data.name || '',
             baseUrl,
             realm,

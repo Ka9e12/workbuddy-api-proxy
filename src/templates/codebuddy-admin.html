@@ -2221,7 +2221,8 @@
             }
 
             function routingAccountLabel(acc) {
-                const name = acc.email || acc.name || acc.account || '';
+                // 与凭证列表一致：email（国内站是 user_id）优先，不用文件名/昵称兜底
+                const name = acc.email || acc.userId || acc.name || acc.account || '';
                 const site = acc.realm === 'intl' ? '国际站' : acc.realm === 'cn' ? '国内站' : (acc.realm || '');
                 return name + (site ? ' · ' + site : '') + (acc.disabled ? '（已禁用）' : '');
             }
