@@ -381,7 +381,8 @@ async function handleRoutingCandidates(req, res) {
         const account = String(entry.filePath || '').split(/[\\/]/).pop();
         const data = entry.data || {};
         const baseUrl = getCodebuddyBaseUrl(data.base_url);
-        const realm = realmKeyOf(data.base_url);
+        // realmKeyOf 读的是 credential 对象（base_url + domain），传字符串会恒判成 cn
+        const realm = realmKeyOf(data);
         const item = {
             index,
             account,
