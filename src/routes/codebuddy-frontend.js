@@ -297,7 +297,7 @@ async function handleModels(req, res) {
             realm: 'aggregate',
             models: [{
                 id: aggregateModel,
-                name: 'Auto',
+                name: 'Auto Route',
                 vendor: 'auto',
                 credits: '',
                 creditsValue: null,

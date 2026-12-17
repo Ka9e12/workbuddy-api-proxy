@@ -831,7 +831,7 @@ async function handleOpenAIModels(req, res) {
                 object: 'model',
                 created: Math.floor(Date.now() / 1000),
                 owned_by: 'auto',
-                name: 'Auto'
+                name: 'Auto Route'
             });
         }
 
@@ -1251,7 +1251,7 @@ async function handleAnthropicModels(req, res) {
                 object: 'model',
                 created: 0,
                 owned_by: 'auto',
-                name: 'Auto',
+                name: 'Auto Route',
                 capabilities: {}
             });
         }

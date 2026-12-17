@@ -4,7 +4,7 @@
  * 与凭证/积分状态放在同一目录（`.codebuddy/routing.json`），由面板读写。
  * 每次读取都检查文件 mtime，变更后自动生效，无需重启进程或广播。
  *
- * 聚合模型默认名为 `auto`，开启后出现在模型列表里，选中它即按 aggregateCandidates 顺序依次尝试。
+ * 聚合模型默认名为 `auto-route`，开启后出现在模型列表里，选中它即按 aggregateCandidates 顺序依次尝试。
  * @module services/codebuddy/routing-config
  */
 
@@ -19,7 +19,7 @@ const ROUTING_FILE = 'routing.json';
 /** 默认配置：聚合模型关闭、候选顺序链为空 */
 const DEFAULT_CONFIG = {
     aggregateEnabled: false,
-    aggregateModel: 'auto',
+    aggregateModel: 'auto-route',
     aggregateCandidates: []
 };
 
@@ -56,9 +56,12 @@ function normalizeCandidates(list) {
 
 function normalizeConfig(raw) {
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    // 旧版本默认名是 `auto`，读到时迁移成新的默认名，避免升级后聚合模型失效
+    const rawModel = String(src.aggregateModel ?? '').trim();
+    const aggregateModel = !rawModel || rawModel === 'auto' ? DEFAULT_CONFIG.aggregateModel : rawModel;
     return {
         aggregateEnabled: src.aggregateEnabled === true,
-        aggregateModel: String(src.aggregateModel ?? '').trim() || DEFAULT_CONFIG.aggregateModel,
+        aggregateModel,
         aggregateCandidates: normalizeCandidates(src.aggregateCandidates)
     };
 }
@@ -96,7 +99,7 @@ export function isAggregateEnabled() {
     return getRoutingConfig().aggregateEnabled === true;
 }
 
-/** 聚合模型名（默认 auto，除非配置文件里改了） */
+/** 聚合模型名（默认 auto-route，除非配置文件里改了） */
 export function getAggregateModel() {
     return getRoutingConfig().aggregateModel;
 }
@@ -109,7 +112,7 @@ export function getAggregateCandidates() {
 /**
  * 请求的模型名是否是聚合模型
  *
- * 只认「已开启 + 名字等于聚合模型名」：关闭时即使客户端发了 auto
+ * 只认「已开启 + 名字等于聚合模型名」：关闭时即使客户端发了 auto-route
  * 也不该走聚合路由，否则会以普通模型名打到上游再报错。
  * @param {string} name
  * @returns {boolean}
