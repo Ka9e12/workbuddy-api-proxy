@@ -274,7 +274,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
 .credential-item.active-credential { border-left-color: #10b981; background: #f0fdf4; border-color: #d5f3e4; }
 .credential-item.rate-limited { border-left-color: #8b5cf6; background: #faf8ff; }
 .badge-ratelimit { background: #8b5cf6; color: #fff; font-size: 12px; padding: 2px 8px; border-radius: 10px; margin-left: 8px; font-weight: 550; }
-.badge-modellock { background: #f59e0b; color: #fff; font-size: 12px; padding: 2px 8px; border-radius: 10px; margin-left: 6px; font-weight: 550; }
+.badge-modellock { display: inline-block; max-width: 100%; box-sizing: border-box; background: #f59e0b; color: #fff; font-size: 12px; padding: 3px 10px; border-radius: 10px; margin: 2px 0 2px 6px; font-weight: 550; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
 .drag-handle {
     display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
     padding: 6px 4px; color: #9ba1ad; cursor: grab; user-select: none; border-radius: 6px;
@@ -354,7 +354,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
 .badge-expiry.warn { background: #ffedd5; color: #c2410c; }
 .badge-expiry.urgent { background: var(--danger-bg); color: #b91c1c; }
 .credential-info { min-width: 0; }
-.credential-info h4 { font-size: 14px; font-weight: 650; color: #111113; margin-bottom: 3px; word-break: break-all; }
+.credential-info h4 { font-size: 14px; font-weight: 650; color: #111113; margin-bottom: 3px; word-break: break-word; overflow-wrap: anywhere; line-height: 1.7; }
 .credential-info p { font-size: 13px; color: var(--text-2); word-break: break-word; line-height: 1.6; }
 
 /* 加载 / 提示 / 空态 */
