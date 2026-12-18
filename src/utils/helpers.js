@@ -123,7 +123,7 @@ export function cleanJsonSchema(schema) {
 export function formatTokenCount(n) {
     const v = Number(n) || 0;
     if (Math.abs(v) >= 1e8) return (v / 1e8).toFixed(2) + '亿';
-    if (Math.abs(v) >= 1e4) return (v / 1e4).toFixed(2) + 'w';
+    if (Math.abs(v) >= 1e4) return (v / 1e4).toFixed(1) + 'w';
     return Math.round(v).toLocaleString('en-US');
 }
 

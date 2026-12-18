@@ -67,16 +67,16 @@ function monthlySeries(input, output, credit) {
     return {input: [input], output: [output], credit: [credit], calls: [1], cache: [0]};
 }
 
-test('formatWanTokens：满 1 亿用亿，否则以 w 为单位（大数取整、小数保留两位）', () => {
+test('formatWanTokens：满 1 亿用亿（两位小数），否则以 w 为单位（保留一位小数）', () => {
     const {api} = buildHarness();
     assert.equal(api.formatWanTokens(109000000), '1.09亿');
     assert.equal(api.formatWanTokens(163000000), '1.63亿');
     assert.equal(api.formatWanTokens(164090000), '1.64亿');
     assert.equal(api.formatWanTokens(100000000), '1.00亿');
-    assert.equal(api.formatWanTokens(99990000), '9999w');
-    assert.equal(api.formatWanTokens(1156400), '116w');
-    assert.equal(api.formatWanTokens(0), '0.00w');
-    assert.equal(api.formatWanTokens(-12345), '0.00w');
+    assert.equal(api.formatWanTokens(99990000), '9999.0w');
+    assert.equal(api.formatWanTokens(1156400), '115.6w');
+    assert.equal(api.formatWanTokens(0), '0.0w');
+    assert.equal(api.formatWanTokens(-12345), '0.0w');
 });
 
 test('国际站 flash-sg：展示本月预估已用 / 剩余可用w tokens，不再显示预估上限', () => {
@@ -97,9 +97,9 @@ test('国际站 flash-sg：展示本月预估已用 / 剩余可用w tokens，不
     assert.doesNotMatch(out, /本月预估上限/);
     // 上限 = (183.19 + 368.17) / (368.17 / 108156400) ≈ 1.6193 亿 tokens
     const limit = (183.19 + 368.17) / (368.17 / 108156400);
-    const remainWan = ((limit - 108156400) / 10000).toFixed(0);
+    const remainWan = ((limit - 108156400) / 10000).toFixed(1);
     assert.match(out, new RegExp('剩余可用 ' + remainWan + 'w tokens'));
-    // 已用 + 剩余 ≈ 上限（四舍五入到w）
+    // 已用 + 剩余 ≈ 上限（四舍五入到 0.1w）
     const usedMatch = out.match(/本月预估已用 ([0-9.]+)亿/);
     const remainMatch = out.match(/剩余可用 ([0-9.]+)w/);
     assert.ok(Math.abs(Number(usedMatch[1]) * 10000 + Number(remainMatch[1]) - limit / 10000) < 100);
@@ -119,7 +119,7 @@ test('国内站 flash：展示本月预估已用 / 剩余可用w tokens，不再
     assert.match(out, /剩余可用 [0-9.]+w tokens/);
     assert.doesNotMatch(out, /本月预估上限/);
     const limit = (100 + 2311.82) / (2311.82 / 163891400);
-    const remainWan = ((limit - 163891400) / 10000).toFixed(0);
+    const remainWan = ((limit - 163891400) / 10000).toFixed(1);
     assert.match(out, new RegExp('剩余可用 ' + remainWan + 'w tokens'));
     const usedMatch = out.match(/本月预估已用 ([0-9.]+)亿/);
     const remainMatch = out.match(/剩余可用 ([0-9.]+)w/);
@@ -136,10 +136,10 @@ test('剩余可用按可用积分比例换算，负数输入归零', () => {
     });
     api.renderCnFlashQuota({[ 'deepseek-v4.1-flash' ]: flash}, '2026-12');
     const out = elements.cnFlashQuota.innerHTML;
-    // 可用 10、本月消耗 100：剩余 = 已用 * 10 / 100 = 2000w
-    assert.match(out, /剩余可用 2000w tokens/);
+    // 可用 10、本月消耗 100：剩余 = 已用 * 10 / 100 = 2000.0w
+    assert.match(out, /剩余可用 2000.0w tokens/);
     assert.doesNotMatch(out, /剩余可用 -/);
-    assert.equal(api.formatWanTokens(-12345), '0.00w');
+    assert.equal(api.formatWanTokens(-12345), '0.0w');
 });
 
 test('没有可用积分时仍展示等待首次使用，不出现已用 / 剩余文案', () => {

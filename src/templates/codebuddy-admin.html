@@ -1016,7 +1016,7 @@
 
             function formatStat(n) {
                 if (n >= 100000000) return (n / 100000000).toFixed(2) + '亿';
-                if (n >= 10000) return (n / 10000).toFixed(2) + 'w';
+                if (n >= 10000) return (n / 10000).toFixed(1) + 'w';
                 return new Intl.NumberFormat('zh-CN').format(n);
             }
 
@@ -1024,8 +1024,7 @@
             function formatWanTokens(n) {
                 const v = Math.max(0, Number(n) || 0);
                 if (v >= 100000000) return (v / 100000000).toFixed(2) + '亿';
-                const wan = v / 10000;
-                return (wan >= 100 ? wan.toFixed(0) : wan.toFixed(2)) + 'w';
+                return (v / 10000).toFixed(1) + 'w';
             }
 
             function formatNumber(n) {

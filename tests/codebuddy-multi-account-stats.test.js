@@ -8,8 +8,8 @@ import {readFileSync} from 'node:fs';
 test('formatTokenCount: w/亿 口径', async () => {
     const {formatTokenCount} = await import('../src/utils/helpers.js');
     assert.equal(formatTokenCount(9999), '9,999');
-    assert.equal(formatTokenCount(10000), '1.00w');
-    assert.equal(formatTokenCount(50000000), '5000.00w');
+    assert.equal(formatTokenCount(10000), '1.0w');
+    assert.equal(formatTokenCount(50000000), '5000.0w');
     assert.equal(formatTokenCount(100000000), '1.00亿');
     assert.equal(formatTokenCount(123456789), '1.23亿');
     assert.equal(formatTokenCount(0), '0');
