@@ -5,7 +5,7 @@
  * 规则：可用积分 ≤ 阈值时，该账号的计费模型（creditsValue>0，含 v4.1-flash-sg）不再被选中；
  * 免费模型（creditsValue===0，如 v4.1-flash）照常放行；全部国际站账号都进入保护时，计费模型请求
  * 返回错误（提示可改用免费模型），不自动降级；国内站不受影响。
- * 保护可在面板「积分与签到」卡片里开关（默认开启，存 billing_state._config.intlCreditsProtection）；
+ * 保护可在面板顶部状态栏里开关（默认开启，存 billing_state._config.intlCreditsProtection）；
  * 环境变量阈值设 0 可全局关闭，优先级高于面板开关。
  *
  * 余额来源：.codebuddy/billing_state.json 的 available / creditsUpdated（面板刷新、签到、本模块校准都会更新）。

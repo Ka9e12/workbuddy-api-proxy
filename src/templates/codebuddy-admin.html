@@ -547,6 +547,14 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         <span id="topRoutingLabel" class="top-status-value">-</span>
                     </label>
                     <span id="topExpiryHint" class="top-status-item top-expiry" title="积分包与未领取权益的到期提醒">暂无临期提醒</span>
+                    <label class="top-status-item top-routing" id="creditsProtectionRow" for="intlCreditsProtectionToggle" title="国际站账号可用积分 ≤ 阈值（默认 5）时，暂停使用它的计费模型，避免把额度用光；免费模型照常可用，国内站不受影响。关闭后不再拦截。">
+                        <span class="top-status-label">积分保护</span>
+                        <span class="switch">
+                            <input type="checkbox" id="intlCreditsProtectionToggle" role="switch" aria-label="积分保护开关" aria-checked="true" checked onchange="toggleCreditsProtection(this)">
+                            <span class="switch-track" aria-hidden="true"></span>
+                        </span>
+                        <span id="creditsProtectionState" class="top-status-value" aria-live="polite">已开启</span>
+                    </label>
                 </div>
             </header>
 
@@ -1363,19 +1371,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         <label class="billing-auto-checkin" title="默认开启：每次启动项目时自动签到并执行成长日常。取消勾选可关闭。">
                             <input type="checkbox" id="startupCheckinToggle" onchange="toggleStartupCheckin()"> 启动时自动签到与成长日常
                         </label>
-                    </div>
-                    <div class="config-row routing-enable-row is-on" id="creditsProtectionRow" style="margin-bottom:16px;">
-                        <div class="config-label">
-                            <span class="routing-enable-title">积分保护</span>
-                            <p>国际站账号可用积分 ≤ 阈值（默认 5）时，暂停使用它的计费模型，避免把额度用光；免费模型照常可用，国内站不受影响。关闭后不再拦截。</p>
-                        </div>
-                        <div class="config-control">
-                            <label class="switch">
-                                <input type="checkbox" id="intlCreditsProtectionToggle" role="switch" aria-label="启用积分保护" aria-checked="true" checked onchange="toggleCreditsProtection(this)">
-                                <span class="switch-track" aria-hidden="true"></span>
-                            </label>
-                            <span id="creditsProtectionState" class="routing-enable-state" aria-live="polite">已开启</span>
-                        </div>
                     </div>
                     <div id="billingList">
                         <div class="empty-state"><p>暂无凭证，添加后可查询积分与签到</p></div>
@@ -2195,8 +2190,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     input.checked = isOn;
                     if (typeof input.setAttribute === 'function') input.setAttribute('aria-checked', String(isOn));
                 }
-                const row = document.getElementById('creditsProtectionRow');
-                if (row && row.classList && typeof row.classList.toggle === 'function') row.classList.toggle('is-on', isOn);
                 const stateEl = document.getElementById('creditsProtectionState');
                 if (stateEl) stateEl.textContent = isOn ? '已开启' : '已关闭';
             }

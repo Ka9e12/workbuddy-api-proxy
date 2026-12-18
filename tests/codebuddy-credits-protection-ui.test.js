@@ -52,7 +52,6 @@ function makeHarness({protectionEnabled = true, responder = null} = {}) {
             attrs: {},
             setAttribute(k, v) { this.attrs[k] = String(v); }
         },
-        creditsProtectionRow: {classList: new FakeClassList()},
         creditsProtectionState: {textContent: protectionEnabled ? '已开启' : '已关闭'}
     };
     const doc = {getElementById(id) { return elements[id] || null; }};
@@ -74,24 +73,32 @@ function makeHarness({protectionEnabled = true, responder = null} = {}) {
     )(doc, fakeFetch, showToast);
     const isOn = () => {
         const input = elements.intlCreditsProtectionToggle;
-        const rowOn = elements.creditsProtectionRow.classList.contains('is-on');
+        const on = input.checked === true;
         const state = elements.creditsProtectionState.textContent;
-        assert.equal(input.checked, rowOn, '勾选态应与整行高亮一致');
-        assert.equal(state, rowOn ? '已开启' : '已关闭', '文案应与状态一致');
-        assert.equal(input.attrs['aria-checked'], String(rowOn), 'aria-checked 应同步');
+        assert.equal(state, on ? '已开启' : '已关闭', '文案应与状态一致');
+        assert.equal(input.attrs['aria-checked'], String(on), 'aria-checked 应同步');
         assert.equal(input.attrs['role'], undefined, 'role 在 HTML 属性里，不在 JS 设置');
     };
     return {elements, fetchCalls, toasts, isOn, ...api};
 }
 
-test('模板：积分保护开关默认开启，位于积分与签到卡片内', () => {
-    const cardStart = html.indexOf('<h2>积分与签到</h2>');
+test('模板：积分保护开关默认开启，位于顶部状态栏，说明只放在悬浮提示里', () => {
+    const topbarStart = html.indexOf('<header class="topbar">');
+    const topbarEnd = html.indexOf('</header>', topbarStart);
     const rowStart = html.indexOf('id="creditsProtectionRow"');
-    const listStart = html.indexOf('id="billingList"');
-    assert.ok(cardStart >= 0 && rowStart > cardStart && listStart > rowStart, '开关行应在积分卡片标题与账号列表之间');
+    assert.ok(topbarStart >= 0 && rowStart > topbarStart && rowStart < topbarEnd, '开关应在顶部状态栏内');
+    // 顶部栏里不应该再嵌着那段说明文字，说明只在 title 悬浮提示里
+    const rowTag = html.slice(rowStart, html.indexOf('>', rowStart));
+    assert.match(rowTag, /title="[^"]*暂停使用它的计费模型[^"]*关闭后不再拦截。"/);
+    assert.equal(html.includes('<p>国际站账号可用积分'), false, '说明文字不应作为页面正文显示');
     assert.match(html, /id="intlCreditsProtectionToggle"[^>]*role="switch"[^>]*checked/);
     assert.match(html, /onchange="toggleCreditsProtection\(this\)"/);
     assert.match(script, /syncCreditsProtectionUi\(data\.creditsProtection !== false\)/, 'refreshBilling 应同步开关状态');
+    // 积分与签到卡片里不再放这个开关
+    const cardStart = html.indexOf('<h2>积分与签到</h2>');
+    const cardEnd = html.indexOf('id="billingList"');
+    assert.ok(cardStart >= 0 && cardEnd > cardStart);
+    assert.equal(html.slice(cardStart, cardEnd).includes('intlCreditsProtectionToggle'), false, '积分与签到卡片不应再出现积分保护开关');
 });
 
 test('关闭积分保护：立即更新界面并 POST enabled=false，成功后提示', async () => {
