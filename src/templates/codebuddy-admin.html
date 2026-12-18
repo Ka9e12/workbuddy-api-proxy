@@ -404,6 +404,22 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
 .realm-host { font-size: 12.5px; font-weight: 400; color: var(--text-3); }
 .usage-card-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 22px; }
 .usage-card-header h2 { margin-bottom: 0; }
+.usage-refresh-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 36px; padding: 0 14px; border-radius: 10px;
+    border: 1px solid var(--accent-border); background: var(--accent-weak); color: var(--accent);
+    font: inherit; font-size: 13.5px; font-weight: 600; line-height: 1;
+    cursor: pointer; flex: 0 0 auto;
+    box-shadow: 0 1px 2px rgba(0, 113, 227, 0.08);
+    transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.usage-refresh-btn:hover { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 4px 12px rgba(0, 113, 227, 0.25); }
+.usage-refresh-btn:active { transform: translateY(1px); box-shadow: 0 1px 2px rgba(0, 113, 227, 0.2); }
+.usage-refresh-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.usage-refresh-btn:disabled { opacity: 0.7; cursor: default; }
+.usage-refresh-btn svg { display: block; width: 16px; height: 16px; flex: 0 0 auto; }
+.usage-refresh-btn.is-loading svg { animation: usage-refresh-spin 0.8s linear infinite; }
+@keyframes usage-refresh-spin { to { transform: rotate(360deg); } }
 .month-select { padding: 7px 12px; border: 1px solid var(--border-strong); border-radius: 9px; font: inherit; font-size: 13.5px; background: var(--surface); color: var(--text); transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
 .month-select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-weak); }
 .chart-container { width: 100%; height: 300px; margin-top: 16px; }
@@ -1156,13 +1172,20 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 }, true);
             }
 
-            async function reloadAndRefreshStats() {
+            async function reloadAndRefreshStats(btn) {
+                // 刷新期间给按钮加转圈并禁用，防止连点重复请求
+                const button = btn || (typeof document !== 'undefined' ? document.getElementById('usageRefreshBtn') : null);
+                if (button && button.disabled) return;
+                if (button) { button.disabled = true; button.classList.add('is-loading'); }
                 try {
-                    await fetch(`/codebuddyFE/stats/refresh`, {method: 'POST'});
+                    const resp = await fetch(`/codebuddyFE/stats/refresh`, {method: 'POST'});
+                    if (resp && resp.ok === false) throw new Error('服务返回 ' + resp.status);
                     await loadDailyChartData();
                     showToast('数据已刷新');
                 } catch (error) {
                     showToast('刷新失败: ' + error.message, 'error');
+                } finally {
+                    if (button) { button.disabled = false; button.classList.remove('is-loading'); }
                 }
             }
 
@@ -1364,7 +1387,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     <div class="usage-card-header">
                         <h2>使用统计</h2>
                         <div style="display:flex;align-items:center;gap:8px">
-                            <button class="btn-icon" onclick="reloadAndRefreshStats()" title="刷新" aria-label="刷新"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+                            <button class="usage-refresh-btn" id="usageRefreshBtn" onclick="reloadAndRefreshStats(this)" title="刷新使用统计" aria-label="刷新使用统计"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>刷新</span></button>
                             <select id="monthSelect" class="month-select" onchange="onMonthChange()"></select>
                         </div>
                     </div>
