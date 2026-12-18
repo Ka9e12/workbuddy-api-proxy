@@ -1020,9 +1020,11 @@
                 return new Intl.NumberFormat('zh-CN').format(n);
             }
 
-            // 月预估卡片的已用 / 剩余统一按「w tokens」展示，与进度条口径一致（已用 + 剩余 ≈ 上限）
+            // 月预估卡片的已用 / 剩余统一按「w tokens」展示，满 1 亿改用「亿」；与进度条口径一致（已用 + 剩余 ≈ 上限）
             function formatWanTokens(n) {
-                const wan = Math.max(0, Number(n) || 0) / 10000;
+                const v = Math.max(0, Number(n) || 0);
+                if (v >= 100000000) return (v / 100000000).toFixed(2) + '亿';
+                const wan = v / 10000;
                 return (wan >= 100 ? wan.toFixed(0) : wan.toFixed(2)) + 'w';
             }
 
