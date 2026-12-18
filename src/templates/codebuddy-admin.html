@@ -469,7 +469,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
             <nav aria-label="功能分区">
                 <ul class="nav-list">
                     <li><button aria-current="page" type="button" class="nav-item is-active" data-nav="credentials"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2.5"/><path d="M14 10h4M14 14h3"/></svg></span>凭证池</button></li>
-                    <li><button type="button" class="nav-item" data-nav="usage"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M15 9.5c-.6-.9-1.7-1.5-3-1.5-1.7 0-3 .9-3 2s1.2 1.6 3 2c1.8.4 3 .9 3 2s-1.3 2-3 2c-1.3 0-2.4-.6-3-1.5"/></svg></span>用量与积分</button></li>
+                    <li><button type="button" class="nav-item" data-nav="usage"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M15 9.5c-.6-.9-1.7-1.5-3-1.5-1.7 0-3 .9-3 2s1.2 1.6 3 2c1.8.4 3 .9 3 2s-1.3 2-3 2c-1.3 0-2.4-.6-3-1.5"/></svg></span>积分与用量</button></li>
                     <li><button type="button" class="nav-item" data-nav="apikeys"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4M15 5l3 3M18 2l3 3"/></svg></span>API Keys</button></li>
                     <li><button type="button" class="nav-item" data-nav="guide"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>接入指南</button></li>
                 </ul>
@@ -1284,7 +1284,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
             <div class="page-intro">
                 <span class="section-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>
                 <div>
-                    <h1>用量与积分</h1>
+                    <h1>积分与用量</h1>
                     <p>看积分余额与签到，也看每月 Token 消耗：本月预估已用、剩余可用都在同一页。</p>
                 </div>
             </div>
@@ -1460,7 +1460,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 const opts = options || {};
                 const sections = document.querySelectorAll('section[data-section]');
                 if (!sections.length) return;
-                // 旧链接兼容：自动路由已并入凭证池，积分签到已并入用量与积分
+                // 旧链接兼容：自动路由已并入凭证池，积分签到已并入积分与用量
                 const legacyHashMap = { routing: 'credentials', billing: 'usage' };
                 let target = legacyHashMap[name] || name;
                 let found = false;
