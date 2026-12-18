@@ -119,21 +119,49 @@ button { -webkit-tap-highlight-color: transparent; }
 .top-expiry.is-urgent { color: var(--danger-strong); font-weight: 600; }
 .top-expiry.is-urgent .top-status-value { color: var(--danger-strong); }
 .top-routing { cursor: pointer; }
-.switch { position: relative; display: inline-flex; width: 34px; height: 20px; flex: 0 0 auto; }
+.switch { position: relative; display: inline-flex; width: 40px; height: 24px; flex: 0 0 auto; }
 .switch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; }
 .switch-track {
-    width: 34px; height: 20px; border-radius: 10px; background: #d2d4da;
+    width: 40px; height: 24px; border-radius: 12px; background: #d2d4da;
     display: inline-block; pointer-events: none;
     transition: background-color var(--dur) var(--ease);
 }
 .switch-track::after {
-    content: ''; display: block; width: 16px; height: 16px; border-radius: 50%;
+    content: ''; display: block; width: 20px; height: 20px; border-radius: 50%;
     background: #fff; margin: 2px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
     transform: translateX(0);
     transition: transform var(--dur) var(--ease);
 }
 .switch input:checked + .switch-track { background: var(--success-bright); }
-.switch input:checked + .switch-track::after { transform: translateX(14px); }
+.switch input:checked + .switch-track::after { transform: translateX(16px); }
+/* 启用 auto-route：独立开关行，开启时整行浅色底 + 左侧色条，便于一眼辨认状态 */
+.config-row.routing-enable-row {
+    align-items: center;
+    gap: 16px;
+    margin: 0 0 4px;
+    padding: 14px 18px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border-strong);
+    border-radius: 12px;
+    background: var(--surface-2);
+    transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.config-row.routing-enable-row.is-on {
+    background: var(--success-bg);
+    border-color: #b7e4cb;
+    border-left-color: var(--success-bright);
+}
+.routing-enable-row .config-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.routing-enable-title { display: inline-flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 650; color: #111113; }
+.routing-enable-title code {
+    background: #eef0f4; color: #111113; border-radius: 6px; padding: 1px 7px;
+    font-family: var(--font-mono); font-size: 13px; font-weight: 600;
+}
+.routing-enable-row.is-on .routing-enable-title code { background: rgba(16, 185, 129, 0.14); color: #047857; }
+.routing-enable-row .config-label p { margin-top: 2px; font-size: 13px; color: var(--text-2); }
+.routing-enable-row .config-control { gap: 10px; }
+.routing-enable-state { font-size: 13px; font-weight: 600; color: var(--text-3); min-width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
+.routing-enable-row.is-on .routing-enable-state { color: #047857; }
 .switch input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 .switch input:disabled + .switch-track { opacity: 0.5; }
 
@@ -1259,15 +1287,17 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     <p style="font-size:13px;color:var(--text-2);margin:-6px 0 12px;">
                         开启后，客户端的模型列表会多出 <code>auto-route</code>。只有选中它发请求时，才会按下面的顺序逐个尝试候选；某个失败就换下一个，全部失败才报错。其它模型名不受这里影响，仍按凭证池的调度规则处理。
                     </p>
-                    <div class="config-row">
+                    <div class="config-row routing-enable-row" id="routingEnableRow">
                         <div class="config-label">
-                            启用 <code>auto-route</code>
+                            <span class="routing-enable-title">启用 <code>auto-route</code></span>
                             <p>关闭后，<code>auto-route</code> 不出现在模型列表里，直接请求这个名字也不会走这条候选顺序链</p>
                         </div>
                         <div class="config-control">
-                            <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
-                                <input type="checkbox" id="aggregateEnabledInput" style="margin:0;" onchange="saveRoutingConfig()"> 启用
+                            <label class="switch" title="启用或关闭 auto-route">
+                                <input type="checkbox" id="aggregateEnabledInput" role="switch" aria-label="启用 auto-route" aria-checked="false" onchange="onAggregateEnabledChange(this)">
+                                <span class="switch-track" aria-hidden="true"></span>
                             </label>
+                            <span id="routingEnableState" class="routing-enable-state" aria-live="polite">已关闭</span>
                         </div>
                     </div>
                     <div class="config-row" style="display:block;">
@@ -1546,6 +1576,15 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 const enabledEl = document.getElementById('aggregateEnabledInput');
                 if (!topEl) return;
                 if (enabledEl) enabledEl.checked = topEl.checked;
+                syncRoutingStatus(topEl.checked);
+                saveRoutingConfig();
+            }
+
+            function onAggregateEnabledChange(el) {
+                const enabled = !!(el && el.checked);
+                const topEl = document.getElementById('topRoutingToggle');
+                if (topEl) topEl.checked = enabled;
+                syncRoutingStatus(enabled);
                 saveRoutingConfig();
             }
 
@@ -1555,6 +1594,15 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 if (topEl) topEl.checked = isOn;
                 const labelEl = document.getElementById('topRoutingLabel');
                 if (labelEl) labelEl.textContent = isOn ? '已开启' : '已关闭';
+                const enableInput = document.getElementById('aggregateEnabledInput');
+                if (enableInput) {
+                    enableInput.checked = isOn;
+                    if (typeof enableInput.setAttribute === 'function') enableInput.setAttribute('aria-checked', isOn ? 'true' : 'false');
+                }
+                const enableRow = document.getElementById('routingEnableRow');
+                if (enableRow) enableRow.classList.toggle('is-on', isOn);
+                const enableState = document.getElementById('routingEnableState');
+                if (enableState) enableState.textContent = isOn ? '已开启' : '已关闭';
             }
 
             function updateAvailableCount(count) {
@@ -2336,9 +2384,11 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                         if (typeof syncRoutingStatus === 'function') syncRoutingStatus(aggregateEnabled);
                                     } else {
                                         showToast(data.error || '保存失败', 'error');
+                                        if (typeof syncRoutingStatus === 'function') syncRoutingStatus(routingAppliedEnabled);
                                     }
                                 } catch (error) {
                                     showToast('保存失败: ' + error.message, 'error');
+                                    if (typeof syncRoutingStatus === 'function') syncRoutingStatus(routingAppliedEnabled);
                                 }
                             }
                         } finally {
