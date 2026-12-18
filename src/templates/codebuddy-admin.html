@@ -5,876 +5,448 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>CodeBuddy 管理面板</title>
         <style>
-            * {
-                margin: 0;
-                padding: 0;
-                box-sizing: border-box;
-            }
-            body {
-                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-                background: #f5f7fa;
-                color: #333;
-                line-height: 1.6;
-            }
-            .container {
-                max-width: 1200px;
-                margin: 0 auto;
-                padding: 20px;
-            }
-            header {
-                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-                color: white;
-                padding: 20px 30px;
-                margin-bottom: 30px;
-                border-radius: 12px;
-                box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-            }
-            header h1 {
-                font-size: 1.5rem;
-            }
-            .header-right {
-                display: flex;
-                align-items: center;
-                gap: 16px;
-            }
-            .card {
-                background: white;
-                border-radius: 12px;
-                padding: 24px;
-                margin-bottom: 20px;
-                box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-            }
-            .card h2 {
-                color: #667eea;
-                margin-bottom: 16px;
-                font-size: 1.15rem;
-                display: flex;
-                align-items: center;
-                gap: 8px;
-            }
-            .btn {
-                display: inline-flex;
-                align-items: center;
-                gap: 8px;
-                padding: 10px 20px;
-                border: none;
-                border-radius: 8px;
-                font-size: 0.9rem;
-                cursor: pointer;
-                transition: all 0.3s ease;
-                font-weight: 500;
-            }
-            .btn-primary {
-                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-                color: white;
-            }
-            .btn-primary:hover {
-                transform: translateY(-1px);
-                box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
-            }
-            .btn-danger {
-                background: #ef4444;
-                color: white;
-            }
-            .btn-danger:hover {
-                background: #dc2626;
-            }
-            .btn-secondary {
-                background: #f3f4f6;
-                color: #374151;
-            }
-            .btn-secondary:hover {
-                background: #e5e7eb;
-            }
-            .btn-warning {
-                background: #f59e0b;
-                color: white;
-            }
-            .btn-warning:hover {
-                background: #d97706;
-            }
-            .btn:disabled {
-                opacity: 0.6;
-                cursor: not-allowed;
-            }
-            .btn-small {
-                padding: 6px 12px;
-                font-size: 0.8rem;
-                white-space: nowrap;
-                line-height: 1.4;
-            }
-            .auth-box {
-                background: #f8fafc;
-                border: 2px dashed #cbd5e1;
-                border-radius: 12px;
-                padding: 30px;
-                text-align: center;
-            }
-            .auth-box.active {
-                border-color: #667eea;
-                background: #eef2ff;
-            }
-            .auth-link {
-                display: inline-block;
-                background: #667eea;
-                color: white;
-                padding: 10px 20px;
-                border-radius: 8px;
-                text-decoration: none;
-                margin: 10px 0;
-                word-break: break-all;
-                font-size: 0.85rem;
-            }
-            .auth-link:hover {
-                background: #5a67d8;
-            }
-            .credential-list {
-                list-style: none;
-            }
-            .credential-item {
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                padding: 14px 16px;
-                background: #f8fafc;
-                border-radius: 8px;
-                margin-bottom: 10px;
-                border-left: 4px solid #667eea;
-            }
-            .credential-item.expired {
-                border-left-color: #ef4444;
-                opacity: 0.7;
-            }
-            .credential-item.disabled {
-                border-left-color: #f59e0b;
-                opacity: 0.6;
-            }
-            .credential-item.domain-blocked {
-                border-left-color: #dc2626;
-                opacity: 0.5;
-                background: repeating-linear-gradient(
-                    -45deg,
-                    transparent,
-                    transparent 8px,
-                    rgba(220, 38, 38, 0.06) 8px,
-                    rgba(220, 38, 38, 0.06) 16px
-                );
-            }
-            .credential-item.active-credential {
-                border-left-color: #10b981;
-                background: #f0fdf4;
-            }
-            .credential-item.rate-limited {
-                border-left-color: #8b5cf6;
-            }
-            .badge-ratelimit {
-                background: #8b5cf6;
-                color: #fff;
-                font-size: 0.7rem;
-                padding: 2px 8px;
-                border-radius: 10px;
-                margin-left: 8px;
-            }
-            .badge-modellock {
-                background: #f59e0b;
-                color: #fff;
-                font-size: 0.7rem;
-                padding: 2px 8px;
-                border-radius: 10px;
-                margin-left: 6px;
-            }
-            /* 拖动排序：手柄独立成一块，不与「置顶/禁用」等按钮抢点击区域。
-               inline-block 是必须的：inline 元素的拖拽热区只有字形本身，很难按住。 */
-            .drag-handle {
-                cursor: grab;
-                color: #9ca3af;
-                font-size: 1.15rem;
-                line-height: 1;
-                padding: 8px 6px;
-                user-select: none;
-                -webkit-user-select: none;
-                display: inline-block;
-                flex: 0 0 auto;
-                border-radius: 4px;
-                transition: background 0.15s, color 0.15s;
-            }
-            .drag-handle:hover {
-                background: #e5e7eb;
-                color: #4b5563;
-            }
-            .drag-handle:active { cursor: grabbing; }
-            .credential-item.dragging { opacity: 0.45; }
-            .credential-item.drop-above { box-shadow: 0 -3px 0 #667eea; }
-            .credential-item.drop-below { box-shadow: 0 3px 0 #667eea; }
-            .routing-chain-item {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-                padding: 8px 12px;
-                border: 1px solid #e5e7eb;
-                border-radius: 8px;
-                margin-bottom: 6px;
-                background: #fff;
-            }
-            .routing-chain-item.dragging { opacity: 0.45; }
-            .routing-chain-item.drop-above { box-shadow: 0 -3px 0 #667eea; }
-            .routing-chain-item.drop-below { box-shadow: 0 3px 0 #667eea; }
-            /* 添加候选的加号：独立成正方形，SVG 十字用 flex 精确居中，
-               不依赖字体基线，避免 + 字形视觉上偏离方框中心。 */
-            .routing-add-toggle {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                width: 32px;
-                height: 32px;
-                padding: 0;
-                border: 1px dashed #cbd5e1;
-                border-radius: 8px;
-                background: #fff;
-                color: #6b7280;
-                cursor: pointer;
-                transition: background 0.2s, border-color 0.2s, color 0.2s;
-            }
-            .routing-add-toggle:hover {
-                border-color: #667eea;
-                color: #667eea;
-                background: #eef2ff;
-            }
-            .routing-add-toggle[aria-expanded="true"] {
-                border-style: solid;
-                border-color: #667eea;
-                color: #667eea;
-                background: #eef2ff;
-            }
-            .routing-add-toggle svg {
-                display: block;
-                transition: transform 0.2s;
-            }
-            .routing-add-toggle[aria-expanded="true"] svg { transform: rotate(45deg); }
-            /* 优先级序号：一眼看出谁排第几 */
-            .priority-rank {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                min-width: 20px;
-                height: 20px;
-                border-radius: 50%;
-                background: #e5e7eb;
-                color: #4b5563;
-                font-size: 0.7rem;
-                font-weight: 600;
-                margin-right: 8px;
-                vertical-align: middle;
-            }
-            .priority-rank.top { background: #667eea; color: #fff; }
-            /* 额度进度条：按剩余比例收窄，低于阈值换色 */
-            .quota-bar {
-                display: flex;
-                align-items: center;
-                gap: 8px;
-                margin-top: 6px;
-            }
-            .quota-track {
-                flex: 1;
-                height: 8px;
-                background: #e5e7eb;
-                border-radius: 4px;
-                overflow: hidden;
-                min-width: 80px;
-            }
-            .quota-fill {
-                height: 100%;
-                border-radius: 4px;
-                transition: width 0.3s ease;
-            }
-            .quota-pct {
-                font-size: 0.75rem;
-                color: #6b7280;
-                min-width: 58px;
-                text-align: right;
-                font-variant-numeric: tabular-nums;
-            }
-            /* 额度总览：四张指标卡并排，窄屏自动折行 */
-            .quota-overview {
-                padding: 14px 16px;
-                background: #f8fafc;
-                border: 1px solid #e5e7eb;
-                border-radius: 8px;
-                margin-bottom: 14px;
-            }
-            .metric-grid {
-                display: grid;
-                grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-                gap: 12px;
-            }
-            .metric-card {
-                background: #fff;
-                border: 1px solid #e5e7eb;
-                border-radius: 6px;
-                padding: 10px 12px;
-            }
-            .metric-value {
-                font-size: 1.15rem;
-                font-weight: 700;
-                color: #1f2937;
-                font-variant-numeric: tabular-nums;
-                line-height: 1.2;
-            }
-            .metric-label {
-                font-size: 0.72rem;
-                color: #6b7280;
-                margin-top: 2px;
-            }
-            .metric-hint {
-                font-size: 0.68rem;
-                color: #9ca3af;
-                margin-top: 3px;
-                line-height: 1.3;
-            }
-            /* 提示语里的积分数字：这是用户真正关心的金额，不能跟解释文字一样灰 */
-            .metric-emph {
-                font-size: 0.8rem;
-                font-weight: 700;
-                color: #1f2937;
-                font-variant-numeric: tabular-nums;
-            }
-            /* 站点分组标题：国内站/国际站的积分是两套账，各自成块，不跨站合计 */
-            .realm-head {
-                display: flex;
-                align-items: baseline;
-                justify-content: space-between;
-                flex-wrap: wrap;
-                gap: 8px;
-                margin-bottom: 10px;
-            }
-            .realm-head strong {
-                font-size: 0.9rem;
-                color: #1f2937;
-            }
-            .realm-head span {
-                font-size: 0.72rem;
-                color: #9ca3af;
-            }
-            .badge-realm {
-                background: #e5e7eb;
-                color: #4b5563;
-                font-size: 0.7rem;
-                padding: 2px 8px;
-                border-radius: 10px;
-            }
-            /* 模型列表按站点分块：两边的模型集合与倍率都不一样，不能混成一张表 */
-            .model-realm {
-                padding: 12px 14px;
-                border: 1px solid #e5e7eb;
-                border-radius: 8px;
-                background: #fafbfc;
-                margin-bottom: 12px;
-            }
-            .model-realm:last-child {
-                margin-bottom: 0;
-            }
-            /* 21A 临期提醒：72 小时内作废的积分包，顶部横幅 + 账号行内提示 */
-            .expiring-alert {
-                margin-bottom: 12px;
-                padding: 10px 12px;
-                background: #fef2f2;
-                border: 1px solid #fecaca;
-                border-left: 4px solid #ef4444;
-                border-radius: 8px;
-                font-size: 0.8rem;
-                color: #991b1b;
-                line-height: 1.7;
-            }
-            .expiring-alert strong {
-                color: #b91c1c;
-            }
-            .expiring-line {
-                font-size: 0.75rem;
-                color: #b91c1c;
-                margin: 4px 0 0;
-            }
-            .badge-expiry {
-                background: #e5e7eb;
-                color: #4b5563;
-                font-size: 0.68rem;
-                padding: 2px 8px;
-                border-radius: 10px;
-                margin-left: 6px;
-                font-weight: 500;
-                white-space: nowrap;
-            }
-            .badge-expiry.warn {
-                background: #fef3c7;
-                color: #92400e;
-            }
-            .badge-expiry.urgent {
-                background: #fee2e2;
-                color: #991b1b;
-            }
-            .credential-info h4 {
-                color: #1f2937;
-                margin-bottom: 2px;
-                font-size: 0.95rem;
-            }
-            .credential-info p {
-                color: #6b7280;
-                font-size: 0.8rem;
-            }
-            .loading {
-                display: inline-block;
-                width: 18px;
-                height: 18px;
-                border: 3px solid #f3f3f3;
-                border-top: 3px solid #667eea;
-                border-radius: 50%;
-                animation: spin 1s linear infinite;
-            }
-            @keyframes spin {
-                0% {
-                    transform: rotate(0deg);
-                }
-                100% {
-                    transform: rotate(360deg);
-                }
-            }
-            .toast {
-                position: fixed;
-                bottom: 20px;
-                right: 20px;
-                padding: 14px 22px;
-                border-radius: 8px;
-                color: white;
-                font-weight: 500;
-                transform: translateY(100px);
-                opacity: 0;
-                transition: all 0.3s ease;
-                z-index: 1000;
-            }
-            .toast.show {
-                transform: translateY(0);
-                opacity: 1;
-            }
-            .toast.success {
-                background: #10b981;
-            }
-            .toast.error {
-                background: #ef4444;
-            }
-            .empty-state {
-                text-align: center;
-                padding: 30px;
-                color: #9ca3af;
-            }
-            .config-row {
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                padding: 12px 0;
-                border-bottom: 1px solid #e5e7eb;
-            }
-            .config-row:last-child {
-                border-bottom: none;
-            }
-            .config-label {
-                font-weight: 500;
-                color: #374151;
-            }
-            .config-label p {
-                color: #6b7280;
-                font-size: 0.8rem;
-                font-weight: normal;
-                margin-top: 2px;
-            }
-            .config-control {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-            }
-            .api-key-display {
-                background: #f1f5f9;
-                padding: 14px 18px;
-                border-radius: 8px;
-                font-family: monospace;
-                font-size: 0.9rem;
-                word-break: break-all;
-                border: 2px solid #667eea;
-                color: #374151;
-                display: flex;
-                align-items: center;
-                gap: 10px;
-            }
-            .api-key-text {
-                flex: 1;
-                word-break: break-all;
-            }
-            .api-key-actions {
-                display: flex;
-                gap: 6px;
-                flex-shrink: 0;
-            }
-            .btn-icon {
-                padding: 6px 10px;
-                border: none;
-                border-radius: 6px;
-                cursor: pointer;
-                font-size: 0.8rem;
-                transition: all 0.2s;
-                background: #e5e7eb;
-                color: #374151;
-            }
-            .btn-icon:hover {
-                background: #d1d5db;
-            }
-            .btn-icon.copy-success {
-                background: #10b981;
-                color: white;
-            }
-            .cred-count-badge {
-                background: #667eea;
-                color: white;
-                font-size: 0.75rem;
-                padding: 2px 10px;
-                border-radius: 12px;
-                margin-left: 8px;
-                vertical-align: middle;
-                font-weight: 600;
-            }
-            .cred-count-badge.zero {
-                background: #ef4444;
-            }
-            .stats-grid {
-                display: grid;
-                grid-template-columns: repeat(6, 1fr);
-                gap: 12px;
-            }
-            .stat-item {
-                background: #f8fafc;
-                border-radius: 8px;
-                padding: 16px;
-                text-align: center;
-            }
-            .stat-value {
-                font-size: 1.5rem;
-                font-weight: 700;
-                color: #667eea;
-                line-height: 1.2;
-            }
-            .stat-label {
-                font-size: 0.85rem;
-                color: #6b7280;
-                margin-top: 6px;
-            }
-            .realm-stats-block {
-                margin-bottom: 14px;
-            }
-            .realm-columns {
-                display: flex;
-                flex-direction: column;
-                gap: 20px;
-            }
-            .realm-column {
-                min-width: 0;
-            }
-            .realm-column .chart-container {
-                height: 280px;
-                margin-top: 8px;
-            }
-            .flash-quota {
-                margin: 8px 0 4px;
-                padding: 8px 10px;
-                background: #f8fafc;
-                border: 1px solid #e5e7eb;
-                border-radius: 6px;
-                font-size: 0.78rem;
-                color: #374151;
-            }
-            .flash-quota .quota-track {
-                height: 6px;
-            }
-            .flash-quota-title {
-                display: flex;
-                justify-content: space-between;
-                align-items: baseline;
-                gap: 8px;
-                margin-bottom: 4px;
-            }
-            .flash-quota-title strong {
-                font-size: 0.8rem;
-                color: #6d28d9;
-            }
-            /* sg 汇总卡用青色系，避免和 flash 的紫色卡片混在一起 */
-            .flash-quota.sg-quota .flash-quota-title strong {
-                color: #0e7490;
-            }
-            /* 国内站 flash 汇总卡用蓝色系，与国际站区分 */
-            .flash-quota.cn-quota .flash-quota-title strong {
-                color: #1d4ed8;
-            }
-            .flash-quota-meta {
-                font-size: 0.72rem;
-                color: #6b7280;
-                margin-top: 4px;
-                display: flex;
-                justify-content: space-between;
-                gap: 8px;
-                flex-wrap: wrap;
-            }
-            .realm-stats-title {
-                font-size: 0.9rem;
-                font-weight: 600;
-                color: #374151;
-                margin-bottom: 8px;
-                display: flex;
-                align-items: baseline;
-                gap: 8px;
-            }
-            .realm-host {
-                font-size: 0.75rem;
-                font-weight: 400;
-                color: #9ca3af;
-            }
-            .usage-card-header {
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                margin-bottom: 16px;
-            }
-            .usage-card-header h2 {
-                margin-bottom: 0;
-            }
-            .month-select {
-                padding: 6px 12px;
-                border: 1px solid #d1d5db;
-                border-radius: 6px;
-                font-size: 0.85rem;
-                color: #374151;
-                background: white;
-                cursor: pointer;
-                outline: none;
-            }
-            .month-select:focus {
-                border-color: #667eea;
-            }
-            .chart-container {
-                width: 100%;
-                height: 280px;
-                margin-top: 16px;
-            }
+:root {
+    color-scheme: light;
+    --bg: #f6f6f7;
+    --surface: #ffffff;
+    --surface-2: #fafafa;
+    --border: #e5e7eb;
+    --border-strong: #d4d4d8;
+    --text: #18181b;
+    --text-2: #52525b;
+    --text-3: #71717a;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-weak: #eff6ff;
+    --accent-border: #bfdbfe;
+    --success: #15803d;
+    --success-bg: #f0fdf4;
+    --warning: #b45309;
+    --warning-bg: #fffbeb;
+    --danger: #dc2626;
+    --danger-bg: #fef2f2;
+    --radius: 10px;
+    --dur: 160ms;
+    --ease: cubic-bezier(0.2, 0, 0, 1);
+    --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Roboto, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Consolas, 'Liberation Mono', Menlo, monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.6;
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    min-height: 100vh;
+}
+button, input, select, textarea { font-family: inherit; }
 
-            /* 使用指南样式 */
-            .guide-steps {
-                display: flex;
-                flex-direction: column;
-                gap: 12px;
-            }
-            .guide-step {
-                display: flex;
-                gap: 14px;
-                align-items: flex-start;
-                padding: 14px 16px;
-                background: #fbfcff;
-                border: 1px solid #e8ecf6;
-                border-radius: 10px;
-            }
-            .guide-step-num {
-                width: 30px;
-                height: 30px;
-                border-radius: 50%;
-                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-                color: white;
-                font-weight: 700;
-                font-size: 0.85rem;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                flex-shrink: 0;
-                box-shadow: 0 3px 8px rgba(102, 126, 234, 0.3);
-            }
-            .guide-step-num.is-note {
-                background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
-                box-shadow: 0 3px 8px rgba(234, 88, 12, 0.25);
-            }
-            .guide-step-body {
-                flex: 1;
-                min-width: 0;
-            }
-            .guide-step-title {
-                font-weight: 600;
-                color: #1f2937;
-                margin-bottom: 4px;
-                font-size: 0.95rem;
-            }
-            .guide-step-desc {
-                font-size: 0.85rem;
-                color: #6b7280;
-                line-height: 1.6;
-            }
-            .guide-step-desc + .guide-step-desc {
-                margin-top: 6px;
-            }
-            .guide-step-desc code {
-                background: #eef2ff;
-                padding: 1px 6px;
-                border-radius: 4px;
-                font-size: 0.82rem;
-                color: #5b21b6;
-                font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
-            }
-            .guide-model-table {
-                width: 100%;
-                table-layout: fixed;
-                border-collapse: collapse;
-                margin-top: 6px;
-                font-size: 0.82rem;
-            }
-            .guide-model-table th {
-                background: #f1f5f9;
-                padding: 6px 10px;
-                text-align: left;
-                border-bottom: 1px solid #e2e8f0;
-                font-weight: 600;
-                color: #374151;
-            }
-            .guide-model-table th:nth-child(1) {
-                width: 38%;
-            }
-            .guide-model-table th:nth-child(2) {
-                width: 32%;
-            }
-            /* 最后两列（倍率、可用性）居中且等宽：四列表格里
-               nth-last-child 比 nth-child 更稳，加列时不用改这里 */
-            .guide-model-table th:nth-last-child(-n+2) {
-                text-align: center;
-                width: 15%;
-            }
-            .guide-model-table td {
-                padding: 5px 10px;
-                border-bottom: 1px solid #f1f5f9;
-                color: #4b5563;
-            }
-            .guide-model-table td:nth-last-child(-n+2) {
-                text-align: center;
-            }
-            .guide-model-table tbody tr:nth-child(even) {
-                background: #f8fafc;
-            }
-            .guide-model-table td code {
-                font-size: 0.78rem;
-            }
-            .guide-code-block {
-                position: relative;
-                background: #0f172a;
-                border: 1px solid #1e293b;
-                border-radius: 10px;
-                margin-top: 10px;
-                overflow: hidden;
-            }
-            .guide-code-block pre {
-                margin: 0;
-                padding: 14px 52px 14px 18px;
-                color: #e2e8f0;
-                font-size: 0.82rem;
-                font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
-                line-height: 1.65;
-                overflow-x: auto;
-                white-space: pre;
-            }
-            .guide-copy-btn {
-                position: absolute;
-                top: 8px;
-                right: 8px;
-                width: 30px;
-                height: 30px;
-                padding: 0;
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                background: rgba(255, 255, 255, 0.1);
-                color: #e2e8f0;
-                border: none;
-                border-radius: 6px;
-                font-size: 0.85rem;
-                cursor: pointer;
-                transition: background 0.2s ease;
-            }
-            .guide-copy-btn:hover {
-                background: rgba(255, 255, 255, 0.2);
-            }
-            .guide-address-box {
-                margin-top: 10px;
-                background: #eff6ff;
-                border: 1px solid #dbeafe;
-                border-radius: 10px;
-                padding: 12px 14px;
-            }
-            .guide-address-row {
-                display: flex;
-                align-items: center;
-                gap: 8px;
-                font-size: 0.82rem;
-                color: #1e40af;
-                line-height: 1.6;
-                flex-wrap: wrap;
-            }
-            .guide-address-row + .guide-address-row {
-                margin-top: 6px;
-            }
-            .guide-address-tag {
-                flex-shrink: 0;
-                font-size: 0.72rem;
-                font-weight: 600;
-                color: #1d4ed8;
-                background: #dbeafe;
-                border-radius: 4px;
-                padding: 1px 6px;
-            }
-            .guide-address-row code {
-                background: transparent;
-                padding: 0;
-                color: #1e3a8a;
-                font-size: 0.8rem;
-                word-break: break-all;
-            }
-            .guide-address-hint {
-                flex-basis: 100%;
-                color: #6b7280;
-                font-size: 0.78rem;
-            }
-            .guide-address-copy {
-                flex-shrink: 0;
-                width: 26px;
-                height: 26px;
-                padding: 0;
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                background: #dbeafe;
-                color: #1e40af;
-                border: none;
-                border-radius: 6px;
-                font-size: 0.78rem;
-                cursor: pointer;
-            }
-            .guide-address-copy:hover {
-                background: #bfdbfe;
-            }
-            @media (max-width: 640px) {
-                .guide-step {
-                    padding: 12px;
-                    gap: 10px;
-                }
-            }
+/* 布局：左侧导航 + 右侧主区域 */
+.sidebar {
+    width: 220px;
+    flex: 0 0 220px;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    padding: 0 12px 16px;
+}
+.sidebar-brand { display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 8px; margin-bottom: 8px; }
+.sidebar-brand-mark {
+    width: 28px; height: 28px; border-radius: 8px; flex: 0 0 auto;
+    background: var(--text); color: #fff;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 13px; letter-spacing: 0.02em;
+}
+.sidebar-brand-text { font-size: 14px; font-weight: 650; color: var(--text); line-height: 1.25; }
+.sidebar-brand-text small { display: block; font-size: 12px; font-weight: 400; color: var(--text-3); margin-top: 1px; }
+.nav-list { list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.nav-item {
+    width: 100%; display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border: none; background: transparent; border-radius: 8px;
+    font: inherit; font-size: 13.5px; color: var(--text-2); cursor: pointer; text-align: left;
+    transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.nav-item:hover { background: #f4f4f5; color: var(--text); }
+.nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.nav-item.is-active { background: var(--accent-weak); color: var(--accent); font-weight: 600; }
+.nav-icon { flex: 0 0 auto; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: currentColor; }
+.nav-icon svg { width: 16px; height: 16px; display: block; }
+.sidebar-footer { margin-top: auto; padding: 12px 8px 0; font-size: 12px; color: var(--text-3); line-height: 1.5; border-top: 1px solid var(--border); }
+
+.main-area { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.topbar {
+    position: sticky; top: 0; z-index: 40;
+    display: flex; align-items: center; gap: 20px;
+    height: 56px; padding: 0 24px;
+    background: rgba(255, 255, 255, 0.92);
+    -webkit-backdrop-filter: saturate(1.4) blur(8px);
+    backdrop-filter: saturate(1.4) blur(8px);
+    border-bottom: 1px solid var(--border);
+}
+.topbar-title { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.topbar-status { display: flex; align-items: center; gap: 18px; margin-left: auto; min-width: 0; }
+.top-status-item { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+.top-status-label { color: var(--text-3); font-size: 12px; }
+.top-status-value { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.top-status-value.is-zero { color: var(--danger); }
+.top-expiry { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
+.top-expiry.is-urgent { color: var(--danger); }
+.top-expiry.is-urgent .top-status-value { color: var(--danger); }
+.top-routing { cursor: pointer; }
+.switch { position: relative; display: inline-flex; width: 32px; height: 18px; flex: 0 0 auto; }
+.switch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; }
+.switch-track {
+    width: 32px; height: 18px; border-radius: 9px; background: #d4d4d8;
+    display: inline-block; pointer-events: none;
+    transition: background-color var(--dur) var(--ease);
+}
+.switch-track::after {
+    content: ''; display: block; width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; margin: 2px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    transform: translateX(0);
+    transition: transform var(--dur) var(--ease);
+}
+.switch input:checked + .switch-track { background: var(--accent); }
+.switch input:checked + .switch-track::after { transform: translateX(14px); }
+.switch input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch input:disabled + .switch-track { opacity: 0.5; }
+
+#mainContent { width: 100%; max-width: 1120px; margin: 0 auto; padding: 24px; flex: 1; }
+section[data-section] { display: none; }
+section[data-section].section-active { display: block; }
+section[data-section] > .card:last-child { margin-bottom: 0; }
+
+/* 兼容保留的旧容器类 */
+.container { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
+.header-right { display: flex; align-items: center; gap: 8px; }
+
+/* 页面标题区 */
+.page-intro { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
+.page-intro h1 { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+.page-intro p { font-size: 13px; color: var(--text-2); margin-top: 2px; }
+.page-intro-meta { font-size: 12px; color: var(--text-3); }
+
+/* 卡片 */
+.card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px 22px;
+    margin-bottom: 16px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+}
+.card h2 {
+    font-size: 15px; font-weight: 650; color: var(--text);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 4px; letter-spacing: -0.005em;
+}
+.card > h2 { margin-bottom: 12px; }
+.card h2 code { font-family: var(--font-mono); font-size: 0.85em; background: #f4f4f5; color: var(--text-2); padding: 1px 5px; border-radius: 4px; font-weight: 500; }
+.card p code { font-family: var(--font-mono); font-size: 0.9em; background: #f4f4f5; color: var(--text); padding: 1px 5px; border-radius: 4px; }
+
+/* 按钮 */
+.btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px 14px; border-radius: 8px; border: 1px solid transparent;
+    font: inherit; font-size: 13px; font-weight: 550; line-height: 1.4;
+    cursor: pointer; white-space: nowrap;
+    transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.btn svg { width: 15px; height: 15px; flex: 0 0 auto; }
+.btn:focus-visible, .btn-icon:focus-visible, .month-select:focus-visible, .routing-add-toggle:focus-visible, .guide-address-copy:focus-visible, .guide-copy-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn-danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+.btn-danger:hover { background: #b91c1c; border-color: #b91c1c; }
+.btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border-strong); }
+.btn-secondary:hover { background: #f4f4f5; border-color: #a1a1aa; }
+.btn-warning { background: var(--warning); color: #fff; border-color: var(--warning); }
+.btn-warning:hover { background: #92400e; border-color: #92400e; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn-small { padding: 5px 10px; font-size: 12.5px; line-height: 1.4; border-radius: 7px; }
+.btn-icon {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px; padding: 0; border-radius: 7px;
+    border: 1px solid transparent; background: #f4f4f5; color: var(--text-2);
+    font-size: 13px; cursor: pointer; flex: 0 0 auto;
+    transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.btn-icon:hover { background: #e4e4e7; color: var(--text); }
+.btn-icon svg { display: block; width: 16px; height: 16px; }
+.btn-icon.copy-success { background: var(--success); color: #fff; }
+
+/* 认证区 */
+.auth-box { background: var(--surface-2); border: 1px dashed var(--border-strong); border-radius: 10px; padding: 24px; text-align: center; font-size: 13.5px; color: var(--text-2); }
+.auth-box p { margin-bottom: 12px; }
+.auth-box p:last-child { margin-bottom: 0; }
+.auth-link { display: inline-block; background: var(--accent); color: #fff; text-decoration: none; padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 550; transition: background-color var(--dur) var(--ease); }
+.auth-link:hover { background: var(--accent-hover); }
+
+/* 凭证列表 */
+.credential-list { list-style: none; }
+.credential-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    padding: 12px 14px; background: var(--surface);
+    border: 1px solid var(--border); border-left: 3px solid var(--border-strong);
+    border-radius: 9px; margin-bottom: 8px;
+    transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), opacity var(--dur) var(--ease);
+}
+.credential-item:last-child { margin-bottom: 0; }
+.credential-item.expired { border-left-color: var(--danger); opacity: 0.72; }
+.credential-item.disabled { border-left-color: #a1a1aa; opacity: 0.62; }
+.credential-item.domain-blocked { border-left-color: var(--danger); background: repeating-linear-gradient(135deg, #fef2f2, #fef2f2 8px, #fef7f7 8px, #fef7f7 16px); }
+.credential-item.active-credential { border-left-color: var(--success); background: var(--success-bg); }
+.credential-item.rate-limited { border-left-color: var(--warning); }
+.badge-ratelimit { background: var(--warning); color: #fff; font-size: 12px; padding: 1px 7px; border-radius: 10px; margin-left: 8px; font-weight: 500; }
+.badge-modellock { background: #fef3c7; color: #92400e; font-size: 12px; padding: 1px 7px; border-radius: 10px; margin-left: 6px; font-weight: 500; }
+.drag-handle {
+    display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+    padding: 6px 4px; color: var(--text-3); cursor: grab; user-select: none; border-radius: 5px;
+    transition: color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+}
+.drag-handle:hover { color: var(--text-2); background: #f4f4f5; }
+.drag-handle:active { cursor: grabbing; }
+.drag-handle svg { display: block; pointer-events: none; }
+.credential-item.dragging, .routing-chain-item.dragging { opacity: 0.45; }
+.credential-item.drop-above, .routing-chain-item.drop-above { box-shadow: 0 -3px 0 0 var(--accent); }
+.credential-item.drop-below, .routing-chain-item.drop-below { box-shadow: 0 3px 0 0 var(--accent); }
+
+/* 自动路由 */
+.routing-chain-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
+    margin-bottom: 6px; background: var(--surface);
+    transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), background-color var(--dur) var(--ease);
+}
+.routing-chain-item:hover { border-color: var(--border-strong); }
+.routing-add-toggle {
+    width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+    border: 1px dashed var(--border-strong); border-radius: 8px; background: var(--surface);
+    color: var(--text-2); cursor: pointer;
+    transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+}
+.routing-add-toggle:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-weak); }
+.routing-add-toggle[aria-expanded="true"] { border-style: solid; border-color: var(--accent); color: var(--accent); background: var(--accent-weak); }
+.routing-add-toggle svg { display: block; transition: transform var(--dur) var(--ease); }
+.routing-add-toggle[aria-expanded="true"] svg { transform: rotate(45deg); }
+.priority-rank {
+    display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+    width: 20px; height: 20px; border-radius: 50%; background: #f4f4f5; color: var(--text-2);
+    font-size: 12px; font-weight: 600; margin-right: 8px; font-variant-numeric: tabular-nums;
+}
+.priority-rank.top { background: var(--accent-weak); color: var(--accent); }
+
+/* 额度与指标 */
+.quota-bar { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.quota-track { flex: 1; height: 6px; background: #e4e4e7; border-radius: 999px; overflow: hidden; min-width: 80px; }
+.quota-fill { height: 100%; border-radius: 999px; transition: width 200ms var(--ease); }
+.quota-pct { font-size: 12px; color: var(--text-3); min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.quota-overview { padding: 12px 14px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; margin-bottom: 12px; }
+.metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.metric-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.metric-value { font-size: 18px; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; line-height: 1.25; }
+.metric-label { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+.metric-hint { font-size: 12px; color: var(--text-3); margin-top: 2px; line-height: 1.35; }
+.metric-emph { font-size: 13px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+
+.realm-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.realm-head strong { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.realm-head span { font-size: 12px; color: var(--text-3); }
+.badge-realm { background: #f4f4f5; color: var(--text-2); font-size: 12px; padding: 1px 7px; border-radius: 10px; font-weight: 500; }
+.model-realm { padding: 12px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); margin-bottom: 12px; }
+.expiring-alert { margin-bottom: 12px; padding: 10px 12px; background: var(--danger-bg); border: 1px solid #fecaca; border-left: 3px solid var(--danger); border-radius: 8px; font-size: 13px; color: #991b1b; line-height: 1.7; }
+.expiring-alert strong { color: #b91c1c; }
+.expiring-line { font-size: 12px; color: #b91c1c; }
+.badge-expiry { display: inline-block; background: #f4f4f5; color: var(--text-2); font-size: 12px; padding: 1px 7px; border-radius: 10px; margin-left: 6px; font-weight: 500; white-space: nowrap; }
+.badge-expiry.warn { background: var(--warning-bg); color: var(--warning); }
+.badge-expiry.urgent { background: var(--danger-bg); color: #991b1b; }
+.credential-info { min-width: 0; }
+.credential-info h4 { font-size: 13.5px; font-weight: 600; color: var(--text); margin-bottom: 2px; word-break: break-all; }
+.credential-info p { font-size: 12.5px; color: var(--text-2); word-break: break-word; }
+
+/* 加载 / 提示 / 空态 */
+.loading { display: inline-block; width: 16px; height: 16px; border: 2px solid #e4e4e7; border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -3px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.toast {
+    position: fixed; bottom: 20px; right: 20px; z-index: 1200;
+    padding: 10px 16px; border-radius: 9px; background: var(--text); color: #fff;
+    font-size: 13px; font-weight: 500; max-width: min(420px, calc(100vw - 32px));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    transform: translateY(16px); opacity: 0; pointer-events: none;
+    transition: transform 180ms var(--ease), opacity 180ms var(--ease);
+}
+.toast.show { transform: translateY(0); opacity: 1; }
+.toast.success { background: var(--success); }
+.toast.error { background: var(--danger); }
+.empty-state { text-align: center; padding: 28px 16px; color: var(--text-3); font-size: 13px; }
+
+/* 配置行 */
+.config-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.config-row:last-child { border-bottom: none; }
+.config-label { font-weight: 550; font-size: 13.5px; color: var(--text); }
+.config-label p { font-weight: 400; font-size: 12.5px; color: var(--text-2); margin-top: 2px; }
+.config-control { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+/* API Keys */
+.api-key-display { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: #f4f4f5; padding: 12px 14px; border-radius: 9px; font-family: var(--font-mono); font-size: 13px; border: 1px solid var(--border); }
+.api-key-text { flex: 1; min-width: 200px; word-break: break-all; }
+.api-key-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.api-key-row { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 12px 14px; margin-bottom: 10px; }
+.api-key-row:last-child { margin-bottom: 0; }
+
+/* 使用统计 */
+.cred-count-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; background: var(--accent-weak); color: var(--accent); font-size: 12px; padding: 1px 8px; border-radius: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cred-count-badge.zero { background: var(--danger-bg); color: var(--danger); }
+.stats-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.stat-item { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 12px 10px; text-align: center; }
+.stat-value { font-size: 20px; font-weight: 650; color: var(--text); line-height: 1.2; font-variant-numeric: tabular-nums; }
+.stat-label { font-size: 12.5px; color: var(--text-2); margin-top: 4px; }
+.realm-stats-block { margin-bottom: 14px; }
+.realm-columns { display: flex; flex-direction: column; gap: 18px; }
+.realm-column { min-width: 0; }
+.realm-column .chart-container { height: 280px; margin-top: 8px; }
+.flash-quota { margin: 8px 0 4px; padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; color: var(--text-2); }
+.flash-quota .quota-track { height: 5px; }
+.flash-quota-title { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+.flash-quota-title strong { font-size: 13px; font-weight: 600; color: var(--text); }
+.sg-quota strong { color: var(--text); }
+.cn-quota strong { color: var(--text); }
+.flash-quota-meta { font-size: 12px; color: var(--text-3); margin-top: 4px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.realm-stats-title { font-size: 13.5px; font-weight: 600; color: var(--text); margin-bottom: 8px; display: flex; align-items: baseline; gap: 8px; }
+.realm-host { font-size: 12px; font-weight: 400; color: var(--text-3); }
+.usage-card-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+.usage-card-header h2 { margin-bottom: 0; }
+.month-select { padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: 7px; font: inherit; font-size: 13px; background: var(--surface); color: var(--text); transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+.month-select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-weak); }
+.chart-container { width: 100%; height: 280px; margin-top: 16px; }
+
+/* 使用指南 */
+.guide-steps { display: flex; flex-direction: column; gap: 10px; }
+.guide-step { display: flex; gap: 12px; padding: 14px 16px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; }
+.guide-step-num { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%; background: #f4f4f5; color: var(--text-2); font-weight: 650; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.guide-step.is-note { background: var(--warning-bg); border-color: #fde68a; }
+.guide-step.is-note .guide-step-num { background: #fde68a; color: var(--warning); }
+.guide-step-body { flex: 1; min-width: 0; }
+.guide-step-title { font-weight: 600; color: var(--text); margin-bottom: 4px; font-size: 14px; }
+.guide-step-desc { font-size: 13px; color: var(--text-2); line-height: 1.6; }
+.guide-step-desc code { font-family: var(--font-mono); background: #f4f4f5; color: var(--text); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+.guide-model-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 6px; font-size: 12.5px; }
+.guide-model-table th { background: #f4f4f5; padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border); font-weight: 600; color: var(--text-2); }
+.guide-model-table th:nth-child(1) { width: 38%; }
+.guide-model-table th:nth-child(2) { width: 32%; }
+.guide-model-table th:nth-child(3), .guide-model-table th:nth-child(4) { width: 15%; text-align: center; }
+.guide-model-table td { padding: 5px 10px; border-bottom: 1px solid var(--border); color: var(--text-2); }
+.guide-model-table tr:nth-child(even) td { background: var(--surface-2); }
+.guide-model-table td code { font-size: 12px; font-family: var(--font-mono); }
+.guide-code-block { position: relative; background: #18181b; border: 1px solid #27272a; border-radius: 9px; margin-top: 10px; overflow: hidden; }
+.guide-code-block pre { margin: 0; padding: 14px 52px 14px 16px; color: #e4e4e7; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; overflow-x: auto; white-space: pre; tab-size: 2; }
+.guide-copy-btn { position: absolute; top: 8px; right: 8px; width: 30px; height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.1); color: #e4e4e7; border-radius: 6px; font-size: 13px; transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease); }
+.guide-copy-btn:hover { background: rgba(255, 255, 255, 0.2); color: #fff; }
+.guide-copy-btn svg { display: block; width: 15px; height: 15px; }
+.guide-address-box { margin-top: 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 12px 14px; }
+.guide-address-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); line-height: 1.6; flex-wrap: wrap; }
+.guide-address-tag { flex-shrink: 0; font-size: 12px; font-weight: 600; color: var(--text-2); background: #e4e4e7; border-radius: 4px; padding: 1px 6px; }
+.guide-address-row code { background: transparent; color: var(--text); font-family: var(--font-mono); font-size: 12.5px; word-break: break-all; }
+.guide-address-hint { flex-basis: 100%; color: var(--text-3); font-size: 12.5px; }
+.guide-address-copy { flex-shrink: 0; width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: #f4f4f5; color: var(--text-2); border-radius: 6px; font-size: 12.5px; transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease); }
+.guide-address-copy:hover { background: #e4e4e7; color: var(--text); }
+.guide-address-copy svg { display: block; width: 14px; height: 14px; }
+
+/* 概览 */
+.overview-lead { font-size: 13.5px; color: var(--text-2); margin-bottom: 14px; }
+.overview-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.quick-link { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease); }
+.quick-link:hover { background: #f4f4f5; border-color: var(--border-strong); }
+.quick-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.quick-link svg { width: 15px; height: 15px; color: var(--text-3); }
+
+/* 兼容旧版工具类 */
+.active { }
+.show { }
+
+@media (max-width: 960px) {
+    body { flex-direction: column; }
+    .sidebar { width: 100%; flex: 0 0 auto; height: auto; position: sticky; top: 0; z-index: 60; flex-direction: row; align-items: center; gap: 6px; border-right: none; border-bottom: 1px solid var(--border); padding: 6px 12px; overflow-x: auto; overflow-y: hidden; }
+    .sidebar-brand { height: 40px; margin: 0; padding: 0 4px 0 0; flex: 0 0 auto; }
+    .sidebar-brand-text { display: none; }
+    .nav-list { flex-direction: row; gap: 2px; flex: 1; min-width: max-content; }
+    .nav-item { padding: 6px 10px; font-size: 13px; white-space: nowrap; gap: 6px; }
+    .sidebar-footer { display: none; }
+    .topbar { position: static; height: auto; min-height: 48px; padding: 8px 16px; flex-wrap: wrap; gap: 6px 16px; -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--surface); }
+    .topbar-status { margin-left: 0; flex-wrap: wrap; gap: 6px 14px; }
+    #mainContent { padding: 16px; }
+    .stats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .credential-item { flex-direction: column; align-items: stretch; }
+    .credential-item > div:last-child { flex-wrap: wrap; }
+    .card { padding: 16px; }
+    .guide-step { padding: 12px; gap: 10px; }
+}
+@media (max-width: 640px) {
+    .topbar-title { display: none; }
+    .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .toast { left: 16px; right: 16px; bottom: 16px; max-width: none; }
+    .guide-step { padding: 12px; gap: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}
         </style>
         <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
     </head>
     <body>
-        <div class="container">
-            <header>
-                <h1>CodeBuddy 管理面板</h1>
-                <div class="header-right"></div>
+        <aside class="sidebar" aria-label="主导航">
+            <div class="sidebar-brand">
+                <span class="sidebar-brand-mark" aria-hidden="true">CB</span>
+                <span class="sidebar-brand-text">CodeBuddy<small>管理面板</small></span>
+            </div>
+            <nav aria-label="功能分区">
+                <ul class="nav-list">
+                    <li><button type="button" class="nav-item is-active" data-nav="overview" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span>概览</button></li>
+                    <li><button type="button" class="nav-item" data-nav="credentials"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2.5"/><path d="M14 10h4M14 14h3"/></svg></span>凭证池</button></li>
+                    <li><button type="button" class="nav-item" data-nav="routing"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h9a3 3 0 0 1 3 3v6"/><path d="M13 12l3 3 3-3"/><path d="M4 18h6"/></svg></span>自动路由</button></li>
+                    <li><button type="button" class="nav-item" data-nav="billing"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M15 9.5c-.6-.9-1.7-1.5-3-1.5-1.7 0-3 .9-3 2s1.2 1.6 3 2c1.8.4 3 .9 3 2s-1.3 2-3 2c-1.3 0-2.4-.6-3-1.5"/></svg></span>积分签到</button></li>
+                    <li><button type="button" class="nav-item" data-nav="apikeys"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4M15 5l3 3M18 2l3 3"/></svg></span>API Keys</button></li>
+                    <li><button type="button" class="nav-item" data-nav="usage"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>用量统计</button></li>
+                    <li><button type="button" class="nav-item" data-nav="guide"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>接入指南</button></li>
+                </ul>
+            </nav>
+            <div class="sidebar-footer">凭证、路由与用量均保存在本机实例中。</div>
+        </aside>
+        <div class="main-area">
+            <header class="topbar">
+                <h1 class="topbar-title">CodeBuddy 管理面板</h1>
+                <div class="topbar-status">
+                    <span class="top-status-item" title="当前未被禁用、过期、限流或域名拦截的凭证数量">
+                        <span class="top-status-label">可用凭证</span>
+                        <span id="topAvailableCount" class="top-status-value">-</span>
+                    </span>
+                    <label class="top-status-item top-routing" for="topRoutingToggle" title="自动路由（auto-route）开关">
+                        <span class="top-status-label">自动路由</span>
+                        <span class="switch">
+                            <input type="checkbox" id="topRoutingToggle" onchange="onTopRoutingToggleChange()" aria-label="自动路由开关">
+                            <span class="switch-track" aria-hidden="true"></span>
+                        </span>
+                        <span id="topRoutingLabel" class="top-status-value">-</span>
+                    </label>
+                    <span id="topExpiryHint" class="top-status-item top-expiry" title="积分包与未领取权益的到期提醒">暂无临期提醒</span>
+                </div>
             </header>
 
             <div id="mainContent">
@@ -907,7 +479,7 @@
                 <h3 id="modelTestTitle" style="margin:0 0 6px;font-size:1.05rem;color:#374151;"></h3>
                 <p id="modelTestSubtitle" style="margin:0 0 12px;font-size:0.8rem;color:#6b7280;"></p>
                 <div id="modelTestProgress" style="height:4px;background:#e5e7eb;border-radius:2px;margin-bottom:12px;overflow:hidden;">
-                    <div id="modelTestProgressBar" style="height:100%;width:0;background:#667eea;transition:width 0.2s;"></div>
+                    <div id="modelTestProgressBar" style="height:100%;width:0;background:var(--accent);transition:width 0.2s;"></div>
                 </div>
                 <div id="modelTestBody" style="flex:1;overflow:auto;min-height:120px;"></div>
                 <div id="modelTestSummary" style="margin-top:12px;font-size:0.85rem;color:#374151;"></div>
@@ -1221,7 +793,7 @@
                     realmSeries,
                     realm: 'intl',
                     label: '国际站',
-                    colors: ['#c7b9f0', '#9b87e8', '#6d28d9'],
+                    colors: ['#93c5fd', '#3b82f6', '#1d4ed8'],
                     modelSeries: intlModelSeries
                 });
                 renderRealmTokensChart({
@@ -1232,7 +804,7 @@
                     realmSeries,
                     realm: 'cn',
                     label: '国内站',
-                    colors: ['#a0dcfd', '#60b3fe', '#0c70f3']
+                    colors: ['#d4d4d8', '#71717a', '#27272a']
                 });
             }
 
@@ -1575,7 +1147,54 @@
                 apiKeyMasked = data.apiKeyPrefix || '****';
                 apiKeyPlain = data.apiKeyPlain || '';
                 document.getElementById('mainContent').innerHTML = `
-                <div class="card">
+        <section data-section="overview" class="section-active">
+            <div class="page-intro">
+                <div>
+                    <h1>概览</h1>
+                    <p>凭证池、自动路由与临期提醒的运行状态一览。</p>
+                </div>
+                <span class="page-intro-meta">数据来自本机实例</span>
+            </div>
+            <div class="card">
+                <p class="overview-lead">可用凭证指当前未被禁用、过期、限流或域名拦截的账号；自动路由开启后可在模型列表中调用 <code>auto-route</code>。</p>
+                <div class="metric-grid">
+                    <div class="metric-card">
+                        <div id="overviewAvailableCount" class="metric-value">-</div>
+                        <div class="metric-label">可用凭证</div>
+                        <div class="metric-hint">当前可承接请求的账号数</div>
+                    </div>
+                    <div class="metric-card">
+                        <div id="overviewCredCount" class="metric-value">${data.credentialCount || 0}</div>
+                        <div class="metric-label">凭证总数</div>
+                        <div class="metric-hint">凭证池中已保存的账号</div>
+                    </div>
+                    <div class="metric-card">
+                        <div id="overviewRoutingState" class="metric-value">-</div>
+                        <div class="metric-label">自动路由</div>
+                        <div class="metric-hint">auto-route 在模型列表中的开关状态</div>
+                    </div>
+                    <div class="metric-card">
+                        <div id="overviewExpiry" class="metric-emph">暂无临期提醒</div>
+                        <div class="metric-label">临期提醒</div>
+                        <div class="metric-hint">72 小时内作废的积分包与 3 天内未领取的权益</div>
+                    </div>
+                </div>
+                <div class="overview-actions" style="margin-top: 14px;">
+                    <button type="button" class="quick-link" onclick="activateSection('credentials')">管理凭证池</button>
+                    <button type="button" class="quick-link" onclick="activateSection('routing')">配置自动路由</button>
+                    <button type="button" class="quick-link" onclick="activateSection('billing')">查看积分与签到</button>
+                    <button type="button" class="quick-link" onclick="activateSection('guide')">查看接入指南</button>
+                </div>
+            </div>
+        </section>
+        <section data-section="credentials">
+            <div class="page-intro">
+                <div>
+                    <h1>凭证池</h1>
+                    <p>添加账号、调整调度优先级，并管理禁用、冷却与模型测试。</p>
+                </div>
+            </div>
+            <div class="card">
                     <h2>添加凭证</h2>
                     <div class="config-row" style="margin-bottom: 16px;">
                         <div class="config-label">
@@ -1583,7 +1202,7 @@
                             <p>选择认证的上游 CodeBuddy 服务地址</p>
                         </div>
                         <div class="config-control">
-                            <select id="baseUrlSelect" style="width: 240px; text-align: left; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 0.9rem;">
+                            <select id="baseUrlSelect" style="width: 240px; text-align: left; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 7px; font-size: 13px; background: var(--surface); color: var(--text);">
                                 {{baseUrlOptions}}
                             </select>
                         </div>
@@ -1596,32 +1215,40 @@
                         <div id="authLinkContainer" style="display: none; margin-top: 20px;">
                             <p style="margin-bottom: 10px;">请访问以下链接完成登录：</p>
                             <a id="authLink" href="#" target="_blank" class="auth-link"></a>
-                            <p style="margin-top: 10px; color: #6b7280; font-size: 0.85rem;">
+                            <p style="margin-top: 10px; color: var(--text-2); font-size: 13px;">
                                 正在等待认证... <span class="loading"></span>
                             </p>
                         </div>
                     </div>
                 </div>
 
-                <div class="card">
+            <div class="card">
                     <h2>凭证列表 <span id="credCountBadge" class="cred-count-badge">${data.credentialCount || 0}</span>${
                         data.cluster && data.cluster.mode
-                            ? '<span style="font-size:0.7rem;color:#8b949e;font-weight:400;margin-left:8px;">冷却状态为当前实例视角（端口 ' +
+                            ? '<span style="font-size:12px;color:var(--text-3);font-weight:400;margin-left:8px;">冷却状态为当前实例视角（端口 ' +
                               (data.cluster.port || '?') +
                               '），重置会同步到全部实例</span>'
                             : ''
                     }</h2>
-                    <p style="font-size:0.8rem;color:#6b7280;margin:-6px 0 12px;">
-                        按住 ⠿ 拖动可调整优先级，或用「置顶」把某个号挪到第一位。当前账号可用时一直使用它，冷却/禁用/过期/模型冷却时按顺序顺延到下一个可用账号并固定下来，更靠前的账号恢复后不会自动切回。
+                    <p style="font-size:13px;color:var(--text-2);margin:-6px 0 12px;">
+                        按住左侧拖动手柄可调整优先级，或用「置顶」把某个号挪到第一位。当前账号可用时一直使用它，冷却/禁用/过期/模型冷却时按顺序顺延到下一个可用账号并固定下来，更靠前的账号恢复后不会自动切回。
                     </p>
                     <div id="credentialsList">
                         <div class="empty-state"><p>加载中...</p></div>
                     </div>
                 </div>
 
-                <div class="card">
+        </section>
+        <section data-section="routing">
+            <div class="page-intro">
+                <div>
+                    <h1>自动路由</h1>
+                    <p>开启 auto-route 后，请求会按下方顺序逐个尝试候选账号与模型。</p>
+                </div>
+            </div>
+            <div class="card">
                     <h2>自动路由</h2>
-                    <p style="font-size:0.8rem;color:#6b7280;margin:-6px 0 12px;">
+                    <p style="font-size:13px;color:var(--text-2);margin:-6px 0 12px;">
                         开启后，模型列表里会多出一个 <code>auto-route</code>。请求它时按下方顺序逐个尝试，失败就换下一个。
                     </p>
                     <div class="config-row">
@@ -1630,7 +1257,7 @@
                             <p>关闭后，模型列表里看不到它，请求它也不会被处理</p>
                         </div>
                         <div class="config-control">
-                            <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;">
+                            <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
                                 <input type="checkbox" id="aggregateEnabledInput" style="margin:0;" onchange="saveRoutingConfig()"> 启用
                             </label>
                         </div>
@@ -1638,25 +1265,33 @@
                     <div class="config-row" style="display:block;">
                         <div class="config-label" style="margin-bottom:8px;">
                             尝试顺序
-                            <p>从上到下依次尝试，拖动 ⠿ 可以调整顺序</p>
+                            <p>从上到下依次尝试，拖动左侧拖动手柄可以调整顺序</p>
                         </div>
                         <div id="routingChainList"><div class="empty-state"><p>加载中...</p></div></div>
                         <div style="margin-top:10px;">
                             <button type="button" id="routingAddToggle" class="routing-add-toggle" onclick="toggleRoutingAddForm()" title="添加候选" aria-label="添加候选" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 2.5v9M2.5 7h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
                             <div id="routingAddForm" style="display:none;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap;">
-                                <select id="routingAddAccount" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
-                                <select id="routingAddModel" style="padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:0.85rem;max-width:280px;"></select>
+                                <select id="routingAddAccount" style="padding:6px 8px;border:1px solid var(--border-strong);border-radius:7px;font-size:13px;max-width:280px;"></select>
+                                <select id="routingAddModel" style="padding:6px 8px;border:1px solid var(--border-strong);border-radius:7px;font-size:13px;max-width:280px;"></select>
                                 <button class="btn btn-secondary btn-small" onclick="addRoutingCandidate()">添加</button>
                             </div>
                         </div>
                     </div>
                 </div>
 
-                <div class="card">
+        </section>
+        <section data-section="billing">
+            <div class="page-intro">
+                <div>
+                    <h1>积分签到</h1>
+                    <p>查看各站积分、签到状态与临期提醒。</p>
+                </div>
+            </div>
+            <div class="card">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                         <h2>积分与签到</h2>
                         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                            <label style="font-size:0.85rem;color:#6b7280;display:flex;align-items:center;gap:4px;" title="默认开启：每次启动项目时自动签到并执行成长日常。取消勾选可关闭。">
+                            <label style="font-size:13px;color:var(--text-2);display:flex;align-items:center;gap:4px;" title="默认开启：每次启动项目时自动签到并执行成长日常。取消勾选可关闭。">
                                 <input type="checkbox" id="startupCheckinToggle" onchange="toggleStartupCheckin()" style="margin:0;"> 启动时自动签到与成长日常
                             </label>
                             <button class="btn btn-primary btn-small" onclick="refreshBilling()">刷新积分</button>
@@ -1666,23 +1301,39 @@
                     <div id="billingList">
                         <div class="empty-state"><p>暂无凭证，添加后可查询积分与签到</p></div>
                     </div>
-                    <div id="scheduleStatus" style="margin-top:10px;font-size:0.8rem;color:#6b7280;"></div>
+                    <div id="scheduleStatus" style="margin-top:10px;font-size:13px;color:var(--text-2);"></div>
                 </div>
 
-                <div class="card">
+        </section>
+        <section data-section="apikeys">
+            <div class="page-intro">
+                <div>
+                    <h1>API Keys</h1>
+                    <p>按 Key 限定可用的账号范围。</p>
+                </div>
+            </div>
+            <div class="card">
                     <h2>
                         API Keys
-            <span style="font-size:0.7em;color:#58a6ff;font-weight:400;">按 Key 限定可用账号</span>
+            <span style="font-size:12px;color:var(--text-3);font-weight:400;">按 Key 限定可用账号</span>
                         <button class="btn btn-primary btn-small" style="margin-left:auto;" onclick="createApiKey()">+ 新建 Key</button>
                     </h2>
                     <div id="apiKeysList"><div class="empty-state"><p>加载中…</p></div></div>
                 </div>
 
-                <div class="card">
+        </section>
+        <section data-section="usage">
+            <div class="page-intro">
+                <div>
+                    <h1>用量统计</h1>
+                    <p>按站点与月份查看 Token 消耗、缓存命中与积分余额。</p>
+                </div>
+            </div>
+            <div class="card">
                     <div class="usage-card-header">
                         <h2>使用统计</h2>
                         <div style="display:flex;align-items:center;gap:8px">
-                            <button class="btn-icon" onclick="reloadAndRefreshStats()" title="刷新">🔄</button>
+                            <button class="btn-icon" onclick="reloadAndRefreshStats()" title="刷新" aria-label="刷新"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
                             <select id="monthSelect" class="month-select" onchange="onMonthChange()"></select>
                         </div>
                     </div>
@@ -1698,10 +1349,18 @@
                             <div id="cnTokensChart" class="chart-container"></div>
                         </div>
                     </div>
-                    <div id="realmStatsUnknown" style="display:none;margin-top:12px;font-size:0.8rem;color:#9ca3af;"></div>
+                    <div id="realmStatsUnknown" style="display:none;margin-top:12px;font-size:12px;color:var(--text-3);"></div>
                 </div>
 
-                <div class="card">
+        </section>
+        <section data-section="guide">
+            <div class="page-intro">
+                <div>
+                    <h1>接入指南</h1>
+                    <p>将客户端接入本机实例，复制配置即可使用。</p>
+                </div>
+            </div>
+            <div class="card">
                     <h2>使用指南</h2>
                     <div class="guide-steps">
                         <div class="guide-step">
@@ -1717,7 +1376,7 @@
                                 <div class="guide-step-title">Anthropic 协议 · Claude Code / Claude Desktop / DeepSeek Harness</div>
                                 <div class="guide-step-desc">以 Claude Code 为例，编辑 <code>~/.claude/settings.json</code>，写入下面的配置；其他支持自定义 Base URL 的 Anthropic 客户端同理。推荐使用 <code>ANTHROPIC_AUTH_TOKEN</code>，也兼容 <code>ANTHROPIC_API_KEY</code>；模型名会原样透传给上游，包括 <code>sonnet[1m]</code>、<code>opus[1m]</code>、<code>deepseek-v4-pro[1m]</code> 等变体。</div>
                                 <div class="guide-code-block">
-                                    <button class="btn-icon guide-copy-btn" onclick="copyGuideConfig()" title="复制">📋</button>
+                                    <button class="btn-icon guide-copy-btn" onclick="copyGuideConfig()" title="复制" aria-label="复制"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
                                     <pre id="guideConfigCode"></pre>
                                 </div>
                                 <div class="guide-step-desc">示例模型 <code>deepseek-v4.1-flash</code> 可直接使用，也可以换成下方「可用模型」中的任意一个。</div>
@@ -1729,7 +1388,7 @@
                                 <div class="guide-step-title">OpenAI 协议 · Cursor / Continue / Cline</div>
                                 <div class="guide-step-desc">支持 OpenAI Chat Completions 的工具，将 Base URL 设置为：</div>
                                 <div class="guide-code-block">
-                                    <button class="btn-icon guide-copy-btn" onclick="copyGuideOpenAIUrl()" title="复制">📋</button>
+                                    <button class="btn-icon guide-copy-btn" onclick="copyGuideOpenAIUrl()" title="复制" aria-label="复制"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
                                     <pre id="guideOpenAIUrl"></pre>
                                 </div>
                                 <div class="guide-step-desc">API Key 使用上方显示的 Key。</div>
@@ -1741,7 +1400,7 @@
                                 <div class="guide-step-title">OpenAI Responses API · Cherry Studio 等</div>
                                 <div class="guide-step-desc">支持 Responses API 的工具，将 Base URL 设置为：</div>
                                 <div class="guide-code-block">
-                                    <button class="btn-icon guide-copy-btn" onclick="copyGuideResponsesUrl()" title="复制">📋</button>
+                                    <button class="btn-icon guide-copy-btn" onclick="copyGuideResponsesUrl()" title="复制" aria-label="复制"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
                                     <pre id="guideResponsesUrl"></pre>
                                 </div>
                                 <div class="guide-step-desc">API Key 使用上方显示的 Key，并在工具中选择 <code>Responses API</code> 模式。</div>
@@ -1756,13 +1415,13 @@
                                     <div class="guide-address-row">
                                         <span class="guide-address-tag">本机</span>
                                         <code id="guideLocalBase"></code>
-                                        <button class="btn-icon guide-address-copy" onclick="copyGuideAddress('guideLocalBase')" title="复制本机地址">📋</button>
+                                        <button class="btn-icon guide-address-copy" onclick="copyGuideAddress('guideLocalBase')" title="复制本机地址" aria-label="复制本机地址"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
                                         <span class="guide-address-hint">OpenAI / Responses 用 <code>/codebuddy/v1</code>，Anthropic 用 <code>/codebuddy/anthropic</code>。</span>
                                     </div>
                                     <div class="guide-address-row" id="guideLanRow" style="display:none">
                                         <span class="guide-address-tag">其他设备</span>
                                         <code id="guideLanBase"></code>
-                                        <button class="btn-icon guide-address-copy" onclick="copyGuideAddress('guideLanBase')" title="复制局域网地址">📋</button>
+                                        <button class="btn-icon guide-address-copy" onclick="copyGuideAddress('guideLanBase')" title="复制局域网地址" aria-label="复制局域网地址"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
                                         <span class="guide-address-hint">手机或另一台电脑请改用这个地址；它由校园网 DHCP 分配，换网络会变。要固定地址可用 Tailscale 并设置 <code>PUBLIC_HOST</code>。</span>
                                     </div>
                                 </div>
@@ -1780,11 +1439,94 @@
                         </div>
                     </div>
                 </div>
-            `;
+            
+        </section>
+    `;
 
                 document.getElementById('startAuthBtn').addEventListener('click', startAuth);
                 document.getElementById('baseUrlSelect').addEventListener('change', resetAuthUI);
                 updateGuideConfig();
+                const initialSection = (window.location.hash || '').replace(/^#/, '');
+                if (initialSection) activateSection(initialSection);
+            }
+
+            function activateSection(name) {
+                const sections = document.querySelectorAll('section[data-section]');
+                if (!sections.length) return;
+                let target = name;
+                let found = false;
+                sections.forEach((sec) => {
+                    if (sec.getAttribute('data-section') === target) found = true;
+                });
+                if (!found) target = 'overview';
+                sections.forEach((sec) => {
+                    sec.classList.toggle('section-active', sec.getAttribute('data-section') === target);
+                });
+                document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => {
+                    const active = btn.getAttribute('data-nav') === target;
+                    btn.classList.toggle('is-active', active);
+                    if (active) btn.setAttribute('aria-current', 'page');
+                    else btn.removeAttribute('aria-current');
+                });
+                if (window.location.hash !== '#' + target) {
+                    try {
+                        window.history.replaceState(null, '', '#' + target);
+                    } catch (e) {
+                        window.location.hash = target;
+                    }
+                }
+                // 图表在隐藏容器里初始化时宽度为 0，切到统计页后重算尺寸
+                if (target === 'usage') {
+                    Object.values(chartInstances).forEach((chart) => {
+                        if (chart && typeof chart.resize === 'function') chart.resize();
+                    });
+                }
+            }
+
+            function onTopRoutingToggleChange() {
+                const topEl = document.getElementById('topRoutingToggle');
+                const enabledEl = document.getElementById('aggregateEnabledInput');
+                if (!topEl) return;
+                if (enabledEl) enabledEl.checked = topEl.checked;
+                saveRoutingConfig();
+            }
+
+            function syncRoutingStatus(enabled) {
+                const isOn = enabled === true;
+                const topEl = document.getElementById('topRoutingToggle');
+                if (topEl) topEl.checked = isOn;
+                const labelEl = document.getElementById('topRoutingLabel');
+                if (labelEl) labelEl.textContent = isOn ? '已开启' : '已关闭';
+                const stateEl = document.getElementById('overviewRoutingState');
+                if (stateEl) stateEl.textContent = isOn ? '已开启' : '已关闭';
+            }
+
+            function updateAvailableCount(count) {
+                const topEl = document.getElementById('topAvailableCount');
+                if (topEl) {
+                    topEl.textContent = count;
+                    topEl.classList.toggle('is-zero', count === 0);
+                }
+                const overviewEl = document.getElementById('overviewAvailableCount');
+                if (overviewEl) overviewEl.textContent = count;
+            }
+
+            function updateExpiryHint(expiringCount, expiringTotal, benefitCount) {
+                const urgent = expiringCount > 0 || benefitCount > 0;
+                const parts = [];
+                if (expiringCount > 0) parts.push(expiringCount + ' 个积分包临期（共 ' + expiringTotal + ' 积分）');
+                if (benefitCount > 0) parts.push(benefitCount + ' 项权益待领取');
+                const text = urgent ? parts.join(' · ') : '暂无临期提醒';
+                const hintEl = document.getElementById('topExpiryHint');
+                if (hintEl) {
+                    hintEl.textContent = text;
+                    hintEl.classList.toggle('is-urgent', urgent);
+                }
+                const overviewEl = document.getElementById('overviewExpiry');
+                if (overviewEl) {
+                    overviewEl.textContent = text;
+                    overviewEl.style.color = urgent ? 'var(--danger)' : '';
+                }
             }
 
             async function startAuth() {
@@ -1880,6 +1622,7 @@
                     }
                     if (!data.credentials || data.credentials.length === 0) {
                         list.innerHTML = '<div class="empty-state"><p>暂无凭证，请先添加</p></div>';
+                        updateAvailableCount(0);
                         return;
                     }
                     // 建账号展示映射（文件名 -> {name, realm}），统计面板按账号展示额度
@@ -1895,6 +1638,11 @@
                     }
                     if (lastIntlModelSeries) renderIntlFlashQuota(lastIntlModelSeries, currentMonth || getCurrentMonth());
                     if (lastCnModelSeries) renderCnFlashQuota(lastCnModelSeries, currentMonth || getCurrentMonth());
+                    // 顶部与概览的「可用凭证」口径：未禁用、未过期、未限流、未被域名拦截
+                    const availableCount = data.credentials.filter((cred) =>
+                        cred && !cred.isDomainBlocked && !cred.isDisabled && !cred.isExpired && !cred.isRateLimited
+                    ).length;
+                    updateAvailableCount(availableCount);
                     list.innerHTML =
                         '<ul class="credential-list">' +
                         data.credentials
@@ -1989,7 +1737,7 @@
                                         : '';
                                 const activeTag =
                                     isActive && !cred.isDomainBlocked
-                                        ? '<span style="background:#10b981;color:white;font-size:0.7rem;padding:2px 8px;border-radius:10px;margin-left:8px;">活跃</span>'
+                                        ? '<span style="background:var(--success);color:#fff;font-size:12px;padding:2px 8px;border-radius:10px;margin-left:8px;">活跃</span>'
                                         : '';
                                 const rateLimitTag = cred.isRateLimited
                                     ? '<span class="badge-ratelimit">' +
@@ -2027,7 +1775,7 @@
                             data-filename="${(cred.filename || '').replace(/"/g, '&quot;')}"
                             data-index="${cred.index}">
                             <div style="display:flex;align-items:flex-start;gap:10px;flex:1;min-width:0;">
-                                <span class="drag-handle" draggable="true" title="按住拖动调整优先级">⠿</span>
+                                <span class="drag-handle" draggable="true" title="按住拖动调整优先级"><svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="3.5" r="1.3"/><circle cx="8.5" cy="3.5" r="1.3"/><circle cx="3.5" cy="8" r="1.3"/><circle cx="8.5" cy="8" r="1.3"/><circle cx="3.5" cy="12.5" r="1.3"/><circle cx="8.5" cy="12.5" r="1.3"/></svg></span>
                                 <div class="credential-info" style="flex:1;min-width:0;">
                                     <h4>${cred.priorityRank >= 0 ? '<span class="priority-rank' + (cred.priorityRank === 0 ? ' top' : '') + '">' + (cred.priorityRank + 1) + '</span>' : ''}${cred.email || cred.userId}${activeTag}${rateLimitTag}${modelLockTag}${softDemoteTag}</h4>
                                     <p>${statusParts.join(' | ')}</p>
@@ -2318,6 +2066,7 @@
                         ? config.aggregateCandidates.map((c) => ({account: String(c.account || ''), model: String(c.model || '')}))
                         : [];
                     routingAppliedEnabled = config.aggregateEnabled === true;
+                    syncRoutingStatus(routingAppliedEnabled);
                     renderRoutingChain();
                     loadRoutingCandidates();
                 } catch (error) {
@@ -2401,7 +2150,7 @@
                     const display = nameMap.get(item.account) || item.account;
                     const key = escapeHtml(routingKeyOf(item));
                     return '<div class="routing-chain-item" data-key="' + key + '" data-index="' + idx + '">' +
-                        '<span class="drag-handle" draggable="true" title="按住拖动调整顺序">⠿</span>' +
+                        '<span class="drag-handle" draggable="true" title="按住拖动调整顺序"><svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="3.5" r="1.3"/><circle cx="8.5" cy="3.5" r="1.3"/><circle cx="3.5" cy="8" r="1.3"/><circle cx="8.5" cy="8" r="1.3"/><circle cx="3.5" cy="12.5" r="1.3"/><circle cx="8.5" cy="12.5" r="1.3"/></svg></span>' +
                         '<span class="priority-rank' + (idx === 0 ? ' top' : '') + '">' + (idx + 1) + '</span>' +
                         '<span style="flex:1;min-width:0;font-size:0.85rem;word-break:break-all;">' +
                         escapeHtml(display) + ' <code style="margin-left:6px;background:#f1f5f9;padding:1px 6px;border-radius:4px;">' +
@@ -2535,6 +2284,7 @@
                                             routingAppliedEnabled = aggregateEnabled;
                                             loadModels();
                                         }
+                                        if (typeof syncRoutingStatus === 'function') syncRoutingStatus(aggregateEnabled);
                                     } else {
                                         showToast(data.error || '保存失败', 'error');
                                     }
@@ -2656,6 +2406,7 @@
                             renderCnFlashQuota(lastCnModelSeries, currentMonth || getCurrentMonth());
                         }
                     }
+                    updateExpiryHint(0, 0, 0);
                     return;
                 }
 
@@ -2874,6 +2625,11 @@
                         missing + ' 个账号查询失败，未计入</div>';
                 }
                 list.innerHTML = listHtml;
+                updateExpiryHint(
+                    expiringAll.length,
+                    expiringAll.reduce((s, p) => s + Number(p.remain || 0), 0),
+                    urgentBenefits.length
+                );
             }
 
             async function singleCheckin(userId) {
@@ -3375,8 +3131,8 @@
                             <div style="display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap;">
                                 <code style="flex:1;min-width:220px;background:#f1f5f9;border-radius:6px;padding:6px 10px;word-break:break-all;font-size:0.82rem;">${escapeHtml(shown)}</code>
                                 <div style="display:flex;gap:6px;flex-shrink:0;">
-                                    <button class="btn-icon" onclick="toggleKeyVisibility('${escapeHtml(key.id)}')" title="显示/隐藏">${revealed ? '🙈' : '👁'}</button>
-                                    <button class="btn-icon" onclick="copyKeyById('${escapeHtml(key.id)}')" title="复制">📋</button>
+                                    <button class="btn-icon" onclick="toggleKeyVisibility('${escapeHtml(key.id)}')" title="${revealed ? '隐藏' : '显示'}" aria-label="${revealed ? '隐藏 Key' : '显示 Key'}">${revealed ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.4 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.5 13.5 0 0 0 2 11s3.6 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M2 2l20 20"/></svg>' : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>'}</button>
+                                    <button class="btn-icon" onclick="copyKeyById('${escapeHtml(key.id)}')" title="复制" aria-label="复制 Key"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
                                     <button class="btn btn-secondary btn-small" onclick="renameApiKey('${escapeHtml(key.id)}')">改名</button>
                                     <button class="btn btn-primary btn-small" onclick="openKeyScopeEditor('${escapeHtml(key.id)}')">账号权限</button>
                                     <button class="btn btn-warning btn-small" onclick="resetApiKey('${escapeHtml(key.id)}')">重置</button>
@@ -4091,6 +3847,14 @@
                 Object.values(chartInstances).forEach((inst) => inst && inst.resize());
             });
 
+            // 侧栏导航：点击切换分区，地址栏 hash 保持同步，便于刷新/分享直达
+            document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => {
+                btn.addEventListener('click', () => activateSection(btn.getAttribute('data-nav')));
+            });
+            window.addEventListener('hashchange', () => {
+                const name = (window.location.hash || '').replace(/^#/, '');
+                if (name) activateSection(name);
+            });
             loadMyTenant();
         </script>
     </body>
