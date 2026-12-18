@@ -1016,14 +1016,14 @@
 
             function formatStat(n) {
                 if (n >= 100000000) return (n / 100000000).toFixed(2) + '亿';
-                if (n >= 10000) return (n / 10000).toFixed(2) + '万';
+                if (n >= 10000) return (n / 10000).toFixed(2) + 'w';
                 return new Intl.NumberFormat('zh-CN').format(n);
             }
 
-            // 月预估卡片的已用 / 剩余统一按「万 tokens」展示，与进度条口径一致（已用 + 剩余 ≈ 上限）
+            // 月预估卡片的已用 / 剩余统一按「w tokens」展示，与进度条口径一致（已用 + 剩余 ≈ 上限）
             function formatWanTokens(n) {
                 const wan = Math.max(0, Number(n) || 0) / 10000;
-                return (wan >= 100 ? wan.toFixed(0) : wan.toFixed(2)) + '万';
+                return (wan >= 100 ? wan.toFixed(0) : wan.toFixed(2)) + 'w';
             }
 
             function formatNumber(n) {
@@ -1332,7 +1332,7 @@
                         '<div class="flash-quota" style="margin-bottom:8px;">' +
                         '<div class="flash-quota-title"><strong>' + escapeHtml(display) + ' · ' + FLASH_MODEL_NAME + '</strong><span>' + title + '（本地估算）</span></div>' +
                         '<div class="quota-track"><div class="quota-fill" style="width:' + pct + '%;background:' + color + ';"></div></div>' +
-                        '<div class="flash-quota-meta"><span>' + meta + '</span><span>窗口上限约 5000 万 tokens（本地估算）</span></div>' +
+                        '<div class="flash-quota-meta"><span>' + meta + '</span><span>窗口上限约 5000w tokens（本地估算）</span></div>' +
                         '</div>';
                 }
                 // 国际站 flash-sg 月预估卡片：按国际站所有账号当前可用积分合计 ÷ 单位 token 积分成本，
@@ -1345,10 +1345,10 @@
                     let basisText;
                     if (sgCredit > 0 && sgTokens >= 1000000) {
                         creditsPerToken = sgCredit / sgTokens;
-                        basisText = '按本月实测 ' + (creditsPerToken * 1000000).toFixed(2) + ' 积分/百万 tokens 换算';
+                        basisText = '按本月实测 ' + (creditsPerToken * 1000000).toFixed(2) + ' 积分/百w tokens 换算';
                     } else {
                         creditsPerToken = FLASH_SG_FALLBACK_CREDITS_PER_MTOKEN / 1000000;
-                        basisText = '按默认约 ' + FLASH_SG_FALLBACK_CREDITS_PER_MTOKEN.toFixed(2) + ' 积分/百万 tokens 估算';
+                        basisText = '按默认约 ' + FLASH_SG_FALLBACK_CREDITS_PER_MTOKEN.toFixed(2) + ' 积分/百w tokens 估算';
                     }
                     const availableCredits = intlCreditSummary && Number.isFinite(intlCreditSummary.available)
                         ? intlCreditSummary.available
@@ -1408,10 +1408,10 @@
                 let basisText;
                 if (credit > 0 && tokens >= 1000000) {
                     creditsPerToken = credit / tokens;
-                    basisText = '按本月实测 ' + (creditsPerToken * 1000000).toFixed(2) + ' 积分/百万 tokens 换算';
+                    basisText = '按本月实测 ' + (creditsPerToken * 1000000).toFixed(2) + ' 积分/百w tokens 换算';
                 } else {
                     creditsPerToken = FLASH_CN_FALLBACK_CREDITS_PER_MTOKEN / 1000000;
-                    basisText = '按默认约 ' + FLASH_CN_FALLBACK_CREDITS_PER_MTOKEN.toFixed(2) + ' 积分/百万 tokens 估算';
+                    basisText = '按默认约 ' + FLASH_CN_FALLBACK_CREDITS_PER_MTOKEN.toFixed(2) + ' 积分/百w tokens 估算';
                 }
                 const availableCredits = cnCreditSummary && Number.isFinite(cnCreditSummary.available)
                     ? cnCreditSummary.available

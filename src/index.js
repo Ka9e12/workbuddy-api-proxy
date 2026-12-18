@@ -215,8 +215,8 @@ async function printPriceTable() {
                 console.log(`【${VENDOR_META[vendor]?.label || vendor}】`);
                 for (const m of list) {
                     const credits = formatCredits(m.creditsValue);
-                    const ctxIn = m.maxInputTokens ? `${(m.maxInputTokens / 10000).toFixed(1)}万` : '-';
-                    const ctxOut = m.maxOutputTokens ? `${(m.maxOutputTokens / 10000).toFixed(1)}万` : '-';
+                    const ctxIn = m.maxInputTokens ? `${(m.maxInputTokens / 10000).toFixed(1)}w` : '-';
+                    const ctxOut = m.maxOutputTokens ? `${(m.maxOutputTokens / 10000).toFixed(1)}w` : '-';
                     console.log(
                         `  ${m.id.padEnd(24)} ${credits.padEnd(7)} 输入 ${ctxIn.padStart(7)}  输出 ${ctxOut.padStart(7)}`
                     );

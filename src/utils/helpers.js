@@ -116,14 +116,14 @@ export function cleanJsonSchema(schema) {
 }
 
 /**
- * 把 token 数格式化为万/亿单位（与面板 formatStat 同口径）
+ * 把 token 数格式化为 w/亿单位（与面板 formatStat 同口径）
  * @param {number} n
  * @returns {string}
  */
 export function formatTokenCount(n) {
     const v = Number(n) || 0;
     if (Math.abs(v) >= 1e8) return (v / 1e8).toFixed(2) + '亿';
-    if (Math.abs(v) >= 1e4) return (v / 1e4).toFixed(2) + '万';
+    if (Math.abs(v) >= 1e4) return (v / 1e4).toFixed(2) + 'w';
     return Math.round(v).toLocaleString('en-US');
 }
 
