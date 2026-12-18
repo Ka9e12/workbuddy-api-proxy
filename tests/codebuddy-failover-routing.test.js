@@ -85,7 +85,6 @@ async function setAccounts(accounts) {
     const tm = credentialStore.getTokenManager();
     tm.credentials = [];
     tm.disabledIndexes = [];
-    tm.sessionAffinity.clear();
     tm.rateLimitedIndexes.clear();
     tm.priorityOrder = [];
     tm.loadAllTokens();

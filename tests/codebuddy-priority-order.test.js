@@ -31,19 +31,19 @@ async function withManager(names, run, options = {}) {
     }
 }
 
-test('未设置优先级时保持原轮转行为（priorityOrder 为空）', async () => {
+test('未设置优先级时固定使用当前活跃号，不轮转', async () => {
     await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
         assert.deepEqual(tm.priorityOrder, []);
-        // rotationCount=1：每次请求都换号，连续 3 次应覆盖到不同凭证
         const seen = new Set();
         for (let i = 0; i < 3; i++) {
             seen.add(tm.getNextCredential({}).user_id);
         }
-        assert.equal(seen.size, 3);
+        assert.equal(seen.size, 1);
+        assert.ok(seen.has('u0'));
     });
 });
 
-test('设置优先级后严格按顺序选号，不再轮转', async () => {
+test('设置优先级后严格按顺序选号', async () => {
     await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
         assert.equal(tm.setPriorityOrder(['c.json', 'a.json', 'b.json']), true);
         // 连续 5 次都必须落在排第一的 c（下标 2）
@@ -53,7 +53,7 @@ test('设置优先级后严格按顺序选号，不再轮转', async () => {
     });
 });
 
-test('队首冷却时顺延到下一个，恢复后立刻回到队首', async () => {
+test('队首冷却时顺延到下一个并固定，恢复后不自动切回', async () => {
     await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
         tm.setPriorityOrder(['c.json', 'a.json', 'b.json']);
 
@@ -64,9 +64,9 @@ test('队首冷却时顺延到下一个，恢复后立刻回到队首', async ()
         tm.markRateLimited(0, 60_000, 'soft');
         assert.equal(tm.getNextCredential({}).user_id, 'u1');
 
-        // 队首恢复后立刻回到它，不需要等轮转
+        // 队首恢复后仍留在当前固定的 b，不自动切回
         tm.resetRateLimit(2);
-        assert.equal(tm.getNextCredential({}).user_id, 'u2');
+        assert.equal(tm.getNextCredential({}).user_id, 'u1');
     });
 });
 
@@ -147,38 +147,6 @@ test('全部是未知文件名时拒绝设置，保持原状', async () => {
     });
 });
 
-test('clearPriorityOrder 回到轮转', async () => {
-    await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
-        tm.setPriorityOrder(['c.json', 'a.json', 'b.json']);
-        tm.clearPriorityOrder();
-        assert.deepEqual(tm.priorityOrder, []);
-
-        const seen = new Set();
-        for (let i = 0; i < 3; i++) seen.add(tm.getNextCredential({}).user_id);
-        assert.equal(seen.size, 3);
-    });
-});
-
-test('设置优先级会清掉之前的手动选择，避免队首形同虚设', async () => {
-    await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
-        tm.setManualCredential(0); // 先手动指定 a
-        assert.equal(tm.manualSelectedIndex, 0);
-
-        tm.setPriorityOrder(['c.json', 'a.json', 'b.json']);
-        // 排了序之后手动指定必须让位，否则用户把 c 拖到第一却还在用 a
-        assert.equal(tm.manualSelectedIndex, null);
-        assert.equal(tm.getNextCredential({}).user_id, 'u2');
-    });
-});
-
-test('底层 API 仍支持手动指定，且排在优先级之前（面板已不再暴露这个按钮）', async () => {
-    await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
-        tm.setPriorityOrder(['c.json', 'a.json', 'b.json']);
-        tm.setManualCredential(0); // 直接调 API 指定 a
-        assert.equal(tm.getNextCredential({}).user_id, 'u0');
-    });
-});
-
 test('新增账号：没排过序时把它排到队首，且不清空其他号的冷却', async () => {
     await withManager(['a.json', 'b.json'], (tm) => {
         // 先制造一个真实冷却状态（比如 402 余额不足）
@@ -203,15 +171,15 @@ test('新增账号：没排过序时把它排到队首，且不清空其他号�
     });
 });
 
-test('优先级同时写入粘性绑定，同一会话后续仍落在同一个号', async () => {
+test('同一会话按全局活跃号调度，不写会话粘性', async () => {
     await withManager(['a.json', 'b.json'], (tm) => {
         tm.setPriorityOrder(['b.json', 'a.json']);
         assert.equal(tm.getNextCredential({sessionKey: 's1'}).user_id, 'u1');
-        // 队首 b 冷却后，同一会话要换号，换完黏在新号上
+        // 队首 b 冷却后顺延到 a 并固定
         tm.markRateLimited(1, 60_000, 'soft');
         assert.equal(tm.getNextCredential({sessionKey: 's1'}).user_id, 'u0');
-        // 再次请求（b 仍在冷却）应命中粘性，稳定在 a
         assert.equal(tm.getNextCredential({sessionKey: 's1'}).user_id, 'u0');
+        assert.equal('sessionAffinity' in tm, false);
     });
 });
 
@@ -250,10 +218,10 @@ test('排序后 index 仍是原始下标，删除/禁用靠它定位', async () 
     });
 });
 
-test('未设置优先级时 priorityRank 为 -1（前端据此不画序号）', async () => {
+test('未设置优先级时 priorityRank 按加载顺序编号', async () => {
     await withManager(['a.json', 'b.json'], (tm) => {
-        for (const c of tm.getCredentialsInfo()) {
-            assert.equal(c.priorityRank, -1);
-        }
+        const byFile = Object.fromEntries(tm.getCredentialsInfo().map((c) => [c.filename, c.priorityRank]));
+        assert.equal(byFile['a.json'], 0);
+        assert.equal(byFile['b.json'], 1);
     });
 });

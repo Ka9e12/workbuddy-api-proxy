@@ -50,7 +50,7 @@ test('全部号都降级时仍按原优先级取第一个，不会返回 null', 
     });
 });
 
-test('noteSuccess 立即解除软降级并回位队首', async () => {
+test('noteSuccess 立即解除软降级，但不自动切回更靠前的账号', async () => {
     await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
         tm.setPriorityOrder(['a.json', 'b.json', 'c.json']);
         tm.noteSoftDemotion(0);
@@ -60,7 +60,8 @@ test('noteSuccess 立即解除软降级并回位队首', async () => {
 
         tm.noteSuccess(0);
         assert.equal(tm.isSoftDemoted(0), false);
-        assert.equal(tm.getNextCredential({}).user_id, 'u0');
+        // 当前活跃号已固定在 u1，更靠前的账号恢复后不自动切回
+        assert.equal(tm.getNextCredential({}).user_id, 'u1');
     });
 });
 

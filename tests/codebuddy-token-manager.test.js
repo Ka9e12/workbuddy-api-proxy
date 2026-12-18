@@ -93,37 +93,27 @@ test('成功清零连续失败/软冷却计数', async () => {
     });
 });
 
-test('会话粘性：同一 sessionKey 复用同一凭证', async () => {
+test('全局活跃号固定：不同 sessionKey 也复用同一凭证，直到它不可用', async () => {
     await withManager(4, (tm) => {
-        tm.setRotationCount(1);
         const a1 = tm.getNextCredential({sessionKey: 'sess-A'});
-        const a2 = tm.getNextCredential({sessionKey: 'sess-A'});
-        const a3 = tm.getNextCredential({sessionKey: 'sess-A'});
-        assert.equal(a1.user_id, a2.user_id);
-        assert.equal(a2.user_id, a3.user_id);
+        const a2 = tm.getNextCredential({sessionKey: 'sess-B'});
+        const a3 = tm.getNextCredential({});
+        assert.equal(a1.user_id, 'u0');
+        assert.equal(a2.user_id, a1.user_id);
+        assert.equal(a3.user_id, a1.user_id);
+        assert.equal(tm.currentIndex, 0);
     });
 });
 
-test('会话粘性：绑定凭证被冷却时解绑重选', async () => {
+test('当前活跃号被冷却时顺延到下一个并固定', async () => {
     await withManager(4, (tm) => {
-        tm.setRotationCount(1);
-        const a1 = tm.getNextCredential({sessionKey: 'sess-A'});
-        const idx = tm.indexOfCredential(a1);
-        tm.markRateLimited(idx, 60000, 'soft');
-        const a2 = tm.getNextCredential({sessionKey: 'sess-A'});
+        const a1 = tm.getNextCredential({});
+        tm.markRateLimited(tm.indexOfCredential(a1), 60000, 'soft');
+        const a2 = tm.getNextCredential({});
         assert.notEqual(a2.user_id, a1.user_id);
-        // 旧的绑定已被替换
-        assert.equal(tm.sessionAffinity.get('sess-A').index, tm.indexOfCredential(a2));
-    });
-});
-
-test('手动切换凭证清空全部粘性绑定', async () => {
-    await withManager(4, (tm) => {
-        tm.getNextCredential({sessionKey: 's1'});
-        tm.getNextCredential({sessionKey: 's2'});
-        assert.ok(tm.sessionAffinity.size > 0);
-        tm.setManualCredential(2);
-        assert.equal(tm.sessionAffinity.size, 0);
+        assert.equal(tm.currentIndex, tm.indexOfCredential(a2));
+        // 固定后连续请求仍落在新号
+        assert.equal(tm.getNextCredential({}).user_id, a2.user_id);
     });
 });
 
@@ -170,39 +160,21 @@ test('resetRateLimit 清除冷却、模型冷却与计数，可选解禁', async
     });
 });
 
-test('加权策略：从未使用的凭证获得更高权重', async () => {
-    await withManager(3, async (tm) => {
-        // 通过 options 走 weighted 需在构造时指定，这里直接改字段更直观
-        tm.selectionStrategy = 'weighted';
-        tm.lastUsedAt.set(0, Date.now());
-        const counts = {'u0': 0, 'u1': 0, 'u2': 0};
-        for (let i = 0; i < 300; i++) {
-            const c = tm.getNextCredential();
-            counts[c.user_id]++;
-        }
-        assert.ok(counts.u1 + counts.u2 > counts.u0, `分布异常: ${JSON.stringify(counts)}`);
-    });
-});
-
-test('peekCredential 不推进轮换计数', async () => {
+test('peekCredential 不改变当前活跃号', async () => {
     await withManager(3, (tm) => {
-        tm.setRotationCount(1);
-        const usageBefore = tm.usageCount;
         const idxBefore = tm.currentIndex;
         tm.peekCredential();
         tm.peekCredential();
-        assert.equal(tm.usageCount, usageBefore);
         assert.equal(tm.currentIndex, idxBefore);
     });
 });
 
 test('模型级冷却时 getNextCredential 跳过该模型对应凭证', async () => {
     await withManager(3, (tm) => {
-        tm.setRotationCount(1);
-        const first = tm.getNextCredential({sessionKey: 'm'});
+        const first = tm.getNextCredential({});
         const idx = tm.indexOfCredential(first);
         tm.markModelCooldown(idx, 'glm-5.1', 60000);
-        const next = tm.getNextCredential({sessionKey: 'm', model: 'glm-5.1'});
+        const next = tm.getNextCredential({model: 'glm-5.1'});
         assert.notEqual(next.user_id, first.user_id);
     });
 });

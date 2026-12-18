@@ -133,10 +133,10 @@ server {
 |------|------|---------|
 | `least_conn` | `least_conn;` | 长连接/SSE流式场景（**推荐**） |
 | `ip_hash` | `ip_hash;` | 需要会话亲和性（同一客户端始终路由到同一 worker） |
-| header 哈希 | `hash $http_x_conversation_id consistent;` | 按会话键（而非客户端 IP）做一致性哈希；适合**多客户端共用同一出口 IP** 时仍要会话粘性 |
+| header 哈希 | `hash $http_x_conversation_id consistent;` | 按会话键（而非客户端 IP）做一致性哈希；适合**多客户端共用同一出口 IP** 时仍希望同一会话落在同一 worker |
 | 轮询（默认） | 无需配置 | 无状态短请求场景 |
 
-> **会话粘性与集群**：CodeBuddy 的会话粘性绑定是每 worker 独立的内存态。若用默认轮询，同一会话的请求会轮流落到不同 worker，跨 worker 命中率约 `1/worker数`。需要完整粘性时，用上表的 `hash $http_x_conversation_id consistent;`（客户端带 `x-conversation-id` 头时）或 `ip_hash`（同客户端同 IP 时）。`hash` 指令需放在 `upstream` 块内。
+> **活跃号与集群**：CodeBuddy 的当前活跃号是每 worker 独立的内存态。若用默认轮询，请求会轮流落到不同 worker，各 worker 可能固定在不同的账号上。需要同一会话、同一客户端始终落在同一 worker 时，用上表的 `hash $http_x_conversation_id consistent;`（客户端带 `x-conversation-id` 头时）或 `ip_hash`（同客户端同 IP 时）。`hash` 指令需放在 `upstream` 块内。
 
 ## 启动步骤
 

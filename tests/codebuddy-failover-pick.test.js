@@ -157,34 +157,3 @@ test('单账号池：排除后没有别的号，仍然返回它（重试同一�
         assert.equal(picked.user_id, 'only.json');
     });
 });
-
-test('unbindSession 带作用域时能解绑对应键', async () => {
-    await withManager([{filename: 'a.json', baseUrl: CN}, {filename: 'b.json', baseUrl: CN}], (tm) => {
-        tm.getNextCredential({sessionKey: 's1', affinityScope: 'keyA'});
-        assert.equal(tm.sessionAffinity.size, 1);
-
-        tm.unbindSession('s1', 'keyA');
-        assert.equal(tm.sessionAffinity.size, 0, '带作用域解绑必须命中');
-    });
-});
-
-test('unbindSession 不带作用域时清掉该会话在所有作用域下的绑定', async () => {
-    await withManager([{filename: 'a.json', baseUrl: CN}, {filename: 'b.json', baseUrl: CN}], (tm) => {
-        tm.getNextCredential({sessionKey: 's1', affinityScope: 'keyA'});
-        tm.getNextCredential({sessionKey: 's1', affinityScope: 'keyB'});
-        assert.equal(tm.sessionAffinity.size, 2);
-
-        tm.unbindSession('s1');
-        assert.equal(tm.sessionAffinity.size, 0, '漏传作用域时也要兜底清干净');
-    });
-});
-
-test('unbindSession 只解绑目标会话，不误伤别的会话', async () => {
-    await withManager([{filename: 'a.json', baseUrl: CN}, {filename: 'b.json', baseUrl: CN}], (tm) => {
-        tm.getNextCredential({sessionKey: 's1', affinityScope: 'keyA'});
-        tm.getNextCredential({sessionKey: 's2', affinityScope: 'keyA'});
-        tm.unbindSession('s1', 'keyA');
-        assert.equal(tm.sessionAffinity.size, 1);
-        assert.ok(tm.sessionAffinity.has('keyA:s2'));
-    });
-});

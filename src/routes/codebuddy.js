@@ -224,21 +224,20 @@ function clearModelPermission(credIndex, model) {
  * @param {Object} opts
  * @param {number} opts.credIndex
  * @param {string} [opts.model]
- * @param {string} [opts.sessionKey]
  * @param {Error|null} [opts.error] - 流错误（若有）
  * @param {boolean} [opts.aborted]
  * @param {boolean} [opts.sawUpstreamErrorFrame]
  * @param {boolean} [opts.receivedAnyDelta]
  * @param {Object|null} [opts.errorFrame] - 解析出的上游 error 对象（可能带 status/code）
  */
-function accountStreamOutcome({credIndex, model, sessionKey, affinityScope, error = null, aborted = false, sawUpstreamErrorFrame = false, receivedAnyDelta = false, errorFrame = null}) {
+function accountStreamOutcome({credIndex, model, error = null, aborted = false, sawUpstreamErrorFrame = false, receivedAnyDelta = false, errorFrame = null}) {
     if (!Number.isInteger(credIndex) || credIndex < 0) return;
 
     // 流被中断（网络错误/客户端断开）优先按中断归因——此时即使之前出现过 error 帧，
     // 也不是"上游业务失败"，不该罚账号
     if (error) {
         const outcome = classifyStreamOutcome({error, aborted, receivedAnyDelta});
-        noteStreamOutcome(credIndex, outcome, {sessionKey, affinityScope, errorFrame});
+        noteStreamOutcome(credIndex, outcome, {errorFrame});
         return;
     }
 
@@ -257,7 +256,7 @@ function accountStreamOutcome({credIndex, model, sessionKey, affinityScope, erro
     const outcome = classifyStreamOutcome({aborted, sawUpstreamErrorFrame, receivedAnyDelta});
     // 带上 errorFrame：即便本分支按 5xx 语义记熔断，noteStreamOutcome 也会
     // 先识别渠道级错误码（6021/11128）并短路，不误罚账号
-    noteStreamOutcome(credIndex, outcome, {sessionKey, affinityScope, errorFrame});
+    noteStreamOutcome(credIndex, outcome, {errorFrame});
 
     // 流正常跑完就是「这个模型能用」的实证：清掉之前记的不可用
     // （升级套餐后、或上次只是额度用完，都会走到这里）
@@ -300,25 +299,10 @@ function scopeOf(req) {
 }
 
 /**
- * 作用域命名空间：让同一会话在不同 Key 下各绑各的账号，互不解绑。
- * 不限账号的 Key 统一用 '*'，多个老 Key 之间共享粘性是正确行为（它们看到的是同一个池）。
- * @param {Object} req
- * @returns {string}
- */
-function affinityScopeOf(req) {
-    const key = req?._gatewayKey;
-    if (!key) return '*';
-    const scope = key.allowedCredentialFiles;
-    if (scope === null || scope === undefined) return '*';
-    return `${key.id}:${scope.length}`;
-}
-
-/**
  * 获取凭证，若无可用凭证则返回错误
  * 网关层已统一完成客户端 API Key 鉴权
  * @param {Object} [opts]
  * @param {Object} [opts.req] - 原始请求（用于读取 Key 作用域）
- * @param {string} [opts.sessionKey] - 会话键（用于粘性绑定）
  * @param {string} [opts.model] - 当前请求模型（用于模型级冷却判定）
  * @param {number[]} [opts.excludeIndexes] - 本次请求已失败过的账号
  * @param {boolean} [opts.preferDifferentSite] - 优先挑不同上游站点
@@ -327,8 +311,7 @@ function getCredentialOrFail(opts = {}) {
     const {req, ...rest} = opts;
     const credential = getCredential({
         ...rest,
-        allowedFilenames: scopeOf(req),
-        affinityScope: affinityScopeOf(req)
+        allowedFilenames: scopeOf(req)
     });
     if (!credential) {
         return {error: {status: 503, message: 'No available credentials'}};
@@ -394,7 +377,7 @@ function hasOtherSiteCredential(req, model, excludeIndexes = [], failedSite = ''
 /**
  * 从聚合候选里解析出当前可用的「账号×模型」组合
  *
- * 聚合路由按用户拖好的顺序依次尝试，不走账号池的轮转/粘性：
+ * 聚合路由按用户拖好的顺序依次尝试，不走账号池的全局活跃号调度：
  * 跳过不在 Key 作用域内、禁用、过期、账号/模型冷却、以及已知无权限的组合。
  * @param {Object} req
  * @param {{account: string, model: string}} candidate
@@ -493,14 +476,13 @@ async function requestAggregateChain({req, candidates, send, onFailure, retryDel
  *
  * @param {Object} params
  * @param {Object} params.req - 原始请求（读 Key 作用域）
- * @param {string} [params.sessionKey]
  * @param {string} [params.model]
  * @param {Function} params.send - (credential, meta) => Promise<response>
  *        meta.model 为本次尝试实际使用的模型（聚合路由时为候选模型），调用方据此重建 payload
  * @param {Function} [params.onFailure] - (error, credIndex, model) => void，用于归因冷却
  * @returns {Promise<{response: Object, credential: Object, credIndex: number, meta: Object}>}
  */
-async function requestWithFailover({req, sessionKey, model, send, onFailure}) {
+async function requestWithFailover({req, model, send, onFailure}) {
     const retryDelayMs = resolveFailoverDelay(
         intEnv('CODEBUDDY_FAILOVER_DELAY_MS', {default: DEFAULT_FAILOVER_DELAY_MS, min: 0, max: 60000})
     );
@@ -526,7 +508,6 @@ async function requestWithFailover({req, sessionKey, model, send, onFailure}) {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const authResult = getCredentialOrFail({
             req,
-            sessionKey,
             model,
             // 第一次不排除任何号；重试时排除已试过的，并优先换站点
             excludeIndexes: triedIndexes.length > 0 ? triedIndexes : undefined,
@@ -602,7 +583,7 @@ async function handleOpenAIChatCompletions(req, res) {
         openAIPayload.model = mapCodebuddyModelName(openAIPayload.model);
         model = openAIPayload.model;
 
-        // 会话粘性：从原始请求提取会话键，优先复用同一凭证
+        // 从原始请求提取会话键，用于上游 prompt_cache_key（不再影响选号）
         sessionKey = extractConversationKey(req, openAIPayload);
 
         // 注入行为规则（统一在路由层注入一次，重试复用同一份 payload）
@@ -612,7 +593,6 @@ async function handleOpenAIChatCompletions(req, res) {
         // （此时还没 writeHead，客户端一个字节都没收到，换号对它完全透明）
         const outcome = await requestWithFailover({
             req,
-            sessionKey,
             model,
             onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
             send: (credential, meta) => {
@@ -656,9 +636,9 @@ async function handleOpenAIChatCompletions(req, res) {
                 },
                 {
                     // 成功判定延后到流真正结束（而非拿到 200 响应头就记成功）
-                    onStreamEnd: (facts) => accountStreamOutcome({credIndex, model, sessionKey, affinityScope: affinityScopeOf(req), ...facts}),
+                    onStreamEnd: (facts) => accountStreamOutcome({credIndex, model, ...facts}),
                     onStreamError: (err, facts) =>
-                        accountStreamOutcome({credIndex, model, sessionKey, affinityScope: affinityScopeOf(req), error: err, aborted: res.destroyed, ...facts})
+                        accountStreamOutcome({credIndex, model, error: err, aborted: res.destroyed, ...facts})
                 }
             );
         } else {
@@ -863,7 +843,7 @@ async function handleAnthropicMessages(req, res) {
         openAIPayload.model = mapCodebuddyModelName(openAIPayload.model);
         model = openAIPayload.model;
 
-        // 会话粘性：从原始请求提取会话键
+        // 从原始请求提取会话键，用于上游 prompt_cache_key
         sessionKey = extractConversationKey(req, anthropicPayload);
 
         // 注入行为规则（translateMessages 不再内部注入，统一在路由层注入一次）
@@ -879,7 +859,6 @@ async function handleAnthropicMessages(req, res) {
         let firstChunk = null;
         const outcome = await requestWithFailover({
             req,
-            sessionKey,
             model,
             onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
             send: async (credential, meta) => {
@@ -1101,8 +1080,6 @@ async function handleAnthropicMessages(req, res) {
                 accountStreamOutcome({
                     credIndex,
                     model,
-                    sessionKey,
-                    affinityScope: affinityScopeOf(req),
                     sawUpstreamErrorFrame,
                     receivedAnyDelta,
                     errorFrame: upstreamErrorFrame
@@ -1117,8 +1094,6 @@ async function handleAnthropicMessages(req, res) {
                     accountStreamOutcome({
                         credIndex,
                         model,
-                        sessionKey,
-                        affinityScope: affinityScopeOf(req),
                         error: err,
                         aborted: true,
                         sawUpstreamErrorFrame,
@@ -1136,8 +1111,6 @@ async function handleAnthropicMessages(req, res) {
                 accountStreamOutcome({
                     credIndex,
                     model,
-                    sessionKey,
-                    affinityScope: affinityScopeOf(req),
                     error: err,
                     aborted: res.destroyed,
                     sawUpstreamErrorFrame,
@@ -1282,7 +1255,7 @@ async function handleResponsesAPI(req, res) {
         chatReq.model = mapCodebuddyModelName(chatReq.model);
         model = chatReq.model;
 
-        // 会话粘性：从原始 responsesReq（含 input）提取
+        // 从原始 responsesReq（含 input）提取会话键，用于上游 prompt_cache_key
         sessionKey = extractConversationKey(req, responsesReq);
 
         chatReq.messages = injectBehaviorRules(chatReq.messages);
@@ -1290,7 +1263,6 @@ async function handleResponsesAPI(req, res) {
         // 选号 + 上游调用；失败时同请求内换号重试（此时尚未 writeHead）
         const outcome = await requestWithFailover({
             req,
-            sessionKey,
             model,
             onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
             send: (credential, meta) => {
@@ -1394,8 +1366,6 @@ async function handleResponsesAPI(req, res) {
                 accountStreamOutcome({
                     credIndex,
                     model,
-                    sessionKey,
-                    affinityScope: affinityScopeOf(req),
                     sawUpstreamErrorFrame,
                     receivedAnyDelta,
                     errorFrame: upstreamErrorFrame
@@ -1409,8 +1379,6 @@ async function handleResponsesAPI(req, res) {
                 accountStreamOutcome({
                     credIndex,
                     model,
-                    sessionKey,
-                    affinityScope: affinityScopeOf(req),
                     error: err,
                     aborted: res.destroyed,
                     sawUpstreamErrorFrame,
@@ -1476,7 +1444,7 @@ async function handleResponsesCompact(req, res) {
         chatReq.model = mapCodebuddyModelName(chatReq.model);
         model = chatReq.model;
 
-        // 会话粘性：从原始 compactReq 提取
+        // 从原始 compactReq 提取会话键，用于上游 prompt_cache_key
         sessionKey = extractConversationKey(req, compactReq);
 
         chatReq.messages = injectBehaviorRules(chatReq.messages);
@@ -1484,7 +1452,6 @@ async function handleResponsesCompact(req, res) {
         // 选号 + 上游调用；失败时同请求内换号重试
         const outcome = await requestWithFailover({
             req,
-            sessionKey,
             model,
             onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
             send: (credential, meta) => {
@@ -1589,42 +1556,6 @@ async function handleCredentials(req, res, method, pathname) {
             return;
         }
 
-        // POST /v1/credentials/select - 手动选择凭证
-        if (method === 'POST' && pathname === '/v1/credentials/select') {
-            const body = await parseBody(req);
-            const data = JSON.parse(body);
-
-            if (data.index === undefined || data.index === null) {
-                sendOpenAIError(res, 400, 'index is required');
-                return;
-            }
-
-            const success = tm.setManualCredential(data.index);
-            if (success) {
-                sendJson(res, 200, {message: `Credential #${data.index + 1} selected successfully`});
-            } else {
-                sendOpenAIError(res, 400, 'Invalid credential index');
-            }
-            return;
-        }
-
-        // POST /v1/credentials/auto - 恢复自动轮换
-        if (method === 'POST' && pathname === '/v1/credentials/auto') {
-            tm.clearManualSelection();
-            sendJson(res, 200, {message: 'Resumed automatic credential rotation'});
-            return;
-        }
-
-        // POST /v1/credentials/toggle-rotation - 切换自动轮换
-        if (method === 'POST' && pathname === '/v1/credentials/toggle-rotation') {
-            const isEnabled = tm.toggleAutoRotation();
-            sendJson(res, 200, {
-                message: `Auto rotation ${isEnabled ? 'enabled' : 'disabled'}`,
-                auto_rotation_enabled: isEnabled
-            });
-            return;
-        }
-
         // POST /v1/credentials/delete - 删除凭证
         if (method === 'POST' && pathname === '/v1/credentials/delete') {
             const body = await parseBody(req);
@@ -1678,8 +1609,6 @@ function handleRoot(req, res) {
             credentials: 'GET/POST /codebuddy/v1/credentials - Manage credentials'
         },
         configuration: {
-            autoRotation: tm.autoRotationEnabled,
-            rotationCount: tm.rotationCount,
             credsDir: '.codebuddy'
         }
     });
@@ -1711,7 +1640,7 @@ export function handleCodebuddyResponsesWS(clientWs, req) {
             lastModel = mappedModel || 'unknown';
             const chatReq = responsesRequestToChat({...payload, model: mappedModel});
 
-            // 会话粘性：从原始 WS payload 提取会话键
+            // 从原始 WS payload 提取会话键，用于上游 prompt_cache_key
             const sessionKey = extractConversationKey(req, payload);
             // WS 完全绕过 routeCodebuddyRequest，作用域必须在这里手动传：
             // 只改 HTTP 那四个调用点会让受限 Key 通过 WS 通道越权。
@@ -1726,7 +1655,6 @@ export function handleCodebuddyResponsesWS(clientWs, req) {
             try {
                 const outcome = await requestWithFailover({
                     req,
-                    sessionKey,
                     model: mappedModel,
                     onFailure: (error, idx, m) => handleUpstreamRateLimit(error, idx, m),
                     send: (credential, meta) => {
@@ -1818,8 +1746,6 @@ export function handleCodebuddyResponsesWS(clientWs, req) {
                 accountStreamOutcome({
                     credIndex,
                     model: lastModel,
-                    sessionKey,
-                    affinityScope: affinityScopeOf(req),
                     error: streamError,
                     aborted: !streamCompleted,
                     sawUpstreamErrorFrame,

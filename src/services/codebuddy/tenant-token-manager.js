@@ -1,6 +1,6 @@
 /**
  * 租户 Token 管理器
- * 管理指定租户目录下的凭证，支持轮询使用
+ * 管理指定租户目录下的凭证，按当前活跃号固定调度
  * @module services/codebuddy/tenant-token-manager
  */
 
@@ -17,7 +17,6 @@ class TenantTokenManager {
     /**
      * @param {string} tenantDir - 租户目录绝对路径
      * @param {Object} [options] - 配置选项
-     * @param {number} [options.rotationCount=1] - 轮换次数阈值
      */
     constructor(tenantDir, options = {}) {
         this.tenantDir = tenantDir;
@@ -26,10 +25,6 @@ class TenantTokenManager {
 
         this.credentials = [];
         this.currentIndex = 0;
-        this.usageCount = 0;
-        this.manualSelectedIndex = null;
-        this.autoRotationEnabled = true;
-        this.rotationCount = options.rotationCount ?? 1;
         this.disabledIndexes = [];
 
         // 冷却追踪：index → {expiry: 时间戳, reason: 冷却来源标签}
@@ -67,23 +62,10 @@ class TenantTokenManager {
         // 凭证数据对象 → 索引（供路由层按请求精确定位凭证，替代全局单值 lastReturnedIndex）
         this.dataToIndex = new WeakMap();
 
-        // 会话粘性：conversationKey → {index, expiresAt}，滚动续期 + 惰性清理
-        this.sessionAffinity = new Map();
-        // 选择策略：'rotation'（默认，保留 rotationCount 语义）| 'weighted'（闲置加权随机）
-        this.selectionStrategy = options.selectionStrategy || 'rotation';
-
         // 手动优先级顺序：凭证稳定 key 的有序数组（面板拖动排序产生）
-        // 空数组 = 用户没设置过，保持原有轮转/加权行为。
-        // 非空 = 严格优先级：从上到下取第一个可用号，不轮转。
+        // 空数组 = 用户没设置过，按加载顺序取号。
+        // 非空 = 严格优先级：当前活跃号不可用时，从上到下取第一个可用号。
         this.priorityOrder = [];
-        // 加权选择参数
-        this.idleWeightPerHour = options.idleWeightPerHour ?? 0.5;
-        this.idleWeightMax = options.idleWeightMax ?? 5.0;
-        this.minPickGap = options.minPickGap ?? 100;
-        this.topN = options.topN ?? 5;
-        // 最近使用时间/时间戳（闲置权重与防惊群用）
-        this.lastUsedAt = new Map();
-        this.lastPickedAt = new Map();
 
         // 连续失败判定窗口：窗口外的失败不计入"连续"（options 优先，其次环境变量，最后静态默认）
         this.breakerWindowMs =
@@ -130,10 +112,6 @@ class TenantTokenManager {
     static MODEL_COOLDOWN = 5 * 60 * 1000;
     /** 落盘长时冷却的最长有效期（7 天），超出视为脏数据丢弃 */
     static PERSISTED_COOLDOWN_MAX = 7 * 24 * 60 * 60 * 1000;
-    /** 会话粘性绑定默认 TTL（30 分钟） */
-    static AFFINITY_TTL = 30 * 60 * 1000;
-    /** 兼容旧常量：默认冷却时长（等价于软冷却基数） */
-    static RATE_LIMIT_COOLDOWN = 10 * 60 * 1000;
 
     /**
      * 确保凭证目录存在
@@ -153,13 +131,14 @@ class TenantTokenManager {
      * 加载所有 token 文件
      */
     loadAllTokens() {
+        const previousKey = this._credentialKey(this.currentIndex);
         this.credentials = [];
-        this.currentIndex = 0;
 
         logger.debug(`Loading tenant credentials from: ${this.credsDir}`);
 
         if (!existsSync(this.credsDir)) {
             logger.warn(`Credentials directory does not exist: ${this.credsDir}`);
+            this.currentIndex = 0;
             return;
         }
 
@@ -218,6 +197,11 @@ class TenantTokenManager {
         }
 
         this._prunePriorityOrder();
+        // 重新加载后沿用原当前活跃号（按文件名对应），避免增删/改单个账号把活跃号莫名重置到 0
+        const restored = previousKey
+            ? this.credentials.findIndex((c) => basename(c.filePath) === previousKey)
+            : -1;
+        this.currentIndex = restored >= 0 ? restored : 0;
     }
 
     /**
@@ -259,20 +243,6 @@ class TenantTokenManager {
     }
 
     /**
-     * 构造会话粘性键
-     *
-     * 绑定与解绑必须共用这一个函数：多 Key 之后键带上了作用域前缀，
-     * 若解绑侧仍传裸 sessionKey，两边永远对不上，解绑会静默失效。
-     * @param {string} sessionKey
-     * @param {string} [affinityScope]
-     * @returns {string|null}
-     */
-    static affinityKeyOf(sessionKey, affinityScope) {
-        if (!sessionKey) return null;
-        return affinityScope ? `${affinityScope}:${sessionKey}` : sessionKey;
-    }
-
-    /**
      * 上游站点标识（同一 baseUrl 视为同一站点）
      * @param {number} index
      * @returns {string}
@@ -292,7 +262,7 @@ class TenantTokenManager {
      * 这样新加的号不会因为"没排过队"而被永久忽略。
      */
     _prunePriorityOrder() {
-        // 空数组 = 用户从未设置过优先级，保持原轮转语义；不能自动填满，
+        // 空数组 = 用户从未设置过优先级，按加载顺序取号；不能自动填满，
         // 否则"没设置"会被误判成"严格按文件名优先级"。
         if (this.priorityOrder.length === 0) return;
 
@@ -309,8 +279,6 @@ class TenantTokenManager {
         for (const key of existing) {
             if (!seen.has(key)) kept.push(key);
         }
-        // 全部凭证都排过队时，数组内容与凭证集合等价 —— 这时保留顺序不做任何事，
-        // 让 getNextCredential 走原路径（不是"严格优先级"）。
         this.priorityOrder = kept;
     }
 
@@ -339,17 +307,9 @@ class TenantTokenManager {
         }
 
         this.priorityOrder = accepted;
-        // 排了序就等于重新表达了调度意图，之前点过的「设为活跃」不再适用。
-        // 两者都表达"我想用哪个号"，但优先级更完整（是整池的顺序），保留旧的手动
-        // 指定会让队首形同虚设：用户把 A 拖到第一，实际却还在用之前点过的 C。
-        if (this.manualSelectedIndex !== null) {
-            logger.debug(
-                `Priority order set, clearing manual selection (was #${this.manualSelectedIndex})`
-            );
-            this.manualSelectedIndex = null;
-        }
-        // 顺序变了意味着用户重新表达了意图，旧的绑定关系不再有意义
-        this.clearAffinity();
+        // 排序就是用户重新表达的调度意图：下一次请求从新队首开始，
+        // 不能等旧的当前活跃号不可用才切过去，否则拖了顺序却还在用旧号。
+        this.currentIndex = this._firstAvailableInOrder(accepted);
         this.saveState();
         broadcast('codebuddy-state-changed').catch(() => {});
         logger.debug(`Priority order set: ${accepted.join(' > ')}`);
@@ -357,13 +317,24 @@ class TenantTokenManager {
     }
 
     /**
-     * 清空手动优先级，回到轮转
+     * 按顺序（priorityOrder，空则加载顺序）找第一个可用的下标
+     * 只用于把当前活跃号固定到该号，不修改顺序本身。
+     * @param {string[]} [order] - 文件名顺序，默认用 this.priorityOrder
+     * @returns {number} 下标；没有可用号时返回 0
      */
-    clearPriorityOrder() {
-        this.priorityOrder = [];
-        this.saveState();
-        broadcast('codebuddy-state-changed').catch(() => {});
-        logger.debug('Cleared priority order, resumed rotation');
+    _firstAvailableInOrder(order = this.priorityOrder) {
+        const keys = Array.isArray(order) && order.length > 0
+            ? order
+            : this.credentials.map((c) => basename(c.filePath));
+        for (const key of keys) {
+            const idx = this.credentials.findIndex((c) => basename(c.filePath) === key);
+            if (idx < 0) continue;
+            if (this.disabledIndexes.includes(idx)) continue;
+            if (this.isTokenExpired(this.credentials[idx].data)) continue;
+            if (this.isRateLimited(idx)) continue;
+            return idx;
+        }
+        return 0;
     }
 
     /**
@@ -374,26 +345,6 @@ class TenantTokenManager {
             if (existsSync(this.stateFile)) {
                 const {data: state} = readJsonWithFallback(this.stateFile, null);
                 if (!state || typeof state !== 'object') return;
-
-                const savedManualIndex = state.manualSelectedIndex;
-                if (
-                    savedManualIndex !== null &&
-                    savedManualIndex !== undefined &&
-                    savedManualIndex >= 0 &&
-                    savedManualIndex < this.credentials.length
-                ) {
-                    this.manualSelectedIndex = savedManualIndex;
-                    this.currentIndex = savedManualIndex;
-                    logger.debug(`Restored manual selection: index ${savedManualIndex}`);
-                }
-
-                if (state.autoRotationEnabled !== undefined) {
-                    this.autoRotationEnabled = state.autoRotationEnabled;
-                }
-
-                if (state.rotationCount !== undefined) {
-                    this.rotationCount = state.rotationCount;
-                }
 
                 if (Array.isArray(state.disabledIndexes)) {
                     this.disabledIndexes = state.disabledIndexes.filter(
@@ -406,10 +357,8 @@ class TenantTokenManager {
                     this._prunePriorityOrder();
                 }
 
-                if (this.manualSelectedIndex === null && state.currentIndex !== undefined) {
-                    if (state.currentIndex >= 0 && state.currentIndex < this.credentials.length) {
-                        this.currentIndex = state.currentIndex;
-                    }
+                if (state.currentIndex !== undefined && state.currentIndex >= 0 && state.currentIndex < this.credentials.length) {
+                    this.currentIndex = state.currentIndex;
                 }
 
                 // 会话失效计数按文件名恢复（下标会随凭证增删平移）
@@ -509,10 +458,7 @@ class TenantTokenManager {
             }
 
             const state = {
-                autoRotationEnabled: this.autoRotationEnabled,
                 currentIndex: this.currentIndex,
-                manualSelectedIndex: this.manualSelectedIndex,
-                rotationCount: this.rotationCount,
                 disabledIndexes: this.disabledIndexes,
                 priorityOrder: this.priorityOrder,
                 sessionDeadFails,
@@ -548,12 +494,9 @@ class TenantTokenManager {
         }
 
         if (changed) {
-            // 当前凭证被禁用时，切换到下一个可用凭证
+            // 当前凭证被禁用时，按优先级顺序切换到下一个可用凭证
             if (this.disabledIndexes.includes(this.currentIndex)) {
-                const nextAvailable = this.credentials.findIndex(
-                    (_, i) => !this.disabledIndexes.includes(i) && !this.isTokenExpired(this.credentials[i].data)
-                );
-                this.currentIndex = nextAvailable >= 0 ? nextAvailable : 0;
+                this.currentIndex = this._firstAvailableInOrder();
             }
             this.saveState();
         }
@@ -588,15 +531,14 @@ class TenantTokenManager {
 
     /**
      * 获取下一个可用的凭证
-     * 优先级：手动选择 > 会话粘性 > 轮换/加权选择
+     * 调度规则：当前活跃号只要可用就一直用它；不可用（冷却/禁用/过期/模型冷却/
+     * 不在白名单/被重试排除）时才按手动优先级顺序（空则加载顺序）顺延到下一个
+     * 可用号并固定下来。即使更靠前的号恢复，也不自动切回。
      * 被禁用的凭证跳过；处于冷却的凭证临时跳过
      * @param {Object} [opts]
-     * @param {string} [opts.sessionKey] - 会话键（用于粘性绑定）
      * @param {string} [opts.model] - 当前请求模型（用于模型级冷却判定）
      * @param {null|string[]} [opts.allowedFilenames] - 只在这个文件名白名单里选号；
      *        null/省略 = 不限。空数组 = 显式全禁（返回 null，绝不回落到白名单外）
-     * @param {string} [opts.affinityScope] - 粘性命名空间（不同 API Key 用不同作用域，
-     *        避免同一个会话在两个 Key 之间互相解绑）
      * @param {number[]} [opts.excludeIndexes] - 本次请求已经失败过的账号，重试时排除
      * @param {boolean} [opts.preferDifferentSite] - 优先挑上游站点与 excludeIndexes 不同的账号
      *        （跨站点重试的价值远大于同站点换号：国际站的 WAF 拦不到国内站）
@@ -604,10 +546,8 @@ class TenantTokenManager {
      */
     getNextCredential(opts = {}) {
         const {
-            sessionKey,
             model,
             allowedFilenames,
-            affinityScope,
             excludeIndexes,
             preferDifferentSite
         } = opts;
@@ -617,10 +557,8 @@ class TenantTokenManager {
 
         // 惰性清理过期标记
         this._cleanupRateLimited();
-        this._cleanupAffinity();
         // 作用域过滤必须发生在候选构建阶段，而不是事后 filter：
-        // 后面的 currentValidIndices / _pickByPriority / _pickRotate / _pickWeighted
-        // 全都依赖这份候选集。
+        // 后面的当前活跃号判断 / 顺序顺延全都依赖这份候选集。
         const allowedSet = this._allowedSet(allowedFilenames);
 
         // 重试时排除刚失败过的账号。全部被排除则忽略排除名单（宁可重复试，
@@ -667,19 +605,6 @@ class TenantTokenManager {
             }
         }
 
-        // 作用域内只有一个可用号时没有轮换可言：直接返回它。
-        // 直接返回也避免了推进 currentIndex/usageCount —— 单号池里这些计数没有意义，
-        // 反而会让"以后加了第二个号"的上手位置变得不可预期。
-        if (validCredentials.length === 1) {
-            const only = validCredentials[0].index;
-            this.lastPickWasFallback = false;
-            this._touchPick(only);
-            return this.credentials[only].data;
-        }
-
-        // 会话粘性键：带上作用域，避免同一个会话在两个 Key 下互相解绑
-        const affinityKey = TenantTokenManager.affinityKeyOf(sessionKey, affinityScope);
-
         // 0) 每次选号先重置兜底标记（下面各正常分支覆盖为 false，兜底分支置 true）
         this.lastPickWasFallback = false;
 
@@ -694,117 +619,44 @@ class TenantTokenManager {
             return null;
         }
 
-        const currentValidIndices = validCredentials.map((vc) => vc.index);
-        if (!currentValidIndices.includes(this.currentIndex)) {
-            this.currentIndex = currentValidIndices[0];
-            this.usageCount = 0;
-        }
-
-        // 1) 手动选择优先
-        if (
-            this.manualSelectedIndex !== null &&
-            this.manualSelectedIndex >= 0 &&
-            this.manualSelectedIndex < this.credentials.length
-        ) {
-            // 手动选中不走 validCredentials，必须单独做作用域判断：
-            // 漏这一处就是完整越权（面板上点过「设为活跃」的号能绕开 Key 白名单）。
-            // 不在白名单时按"暂不可用"处理，不清除 manualSelectedIndex —— 与其冷却语义一致，
-            // 作用域恢复后会自动回到这个号。
-            if (!this._isAllowed(this.manualSelectedIndex, allowedSet)) {
-                logger.debug('Manually selected credential is outside key scope, falling back');
-            } else if (this.disabledIndexes.includes(this.manualSelectedIndex)) {
-                logger.warn('Manually selected credential is disabled, falling back to automatic rotation');
-                this.manualSelectedIndex = null;
-            } else if (this.isRateLimited(this.manualSelectedIndex) || (model && this.isModelCooled(this.manualSelectedIndex, model))) {
-                // 不清除 manualSelectedIndex，冷却过期后会自动恢复
-                logger.warn('Manually selected credential is cooling down, temporarily falling back');
-            } else {
-                const manualCred = this.credentials[this.manualSelectedIndex];
-                if (!this.isTokenExpired(manualCred.data)) {
-                    this._touchPick(this.manualSelectedIndex);
-                    return manualCred.data;
-                }
-                logger.warn('Manually selected credential is expired, falling back to automatic rotation');
-                this.manualSelectedIndex = null;
+        // 1) 当前活跃号仍可用：一直用它，不轮转，也不因为更靠前的号恢复而切回
+        if (this.isSoftDemoted(this.currentIndex)) {
+            const nextIndex = this._pickFromOrder(validCredentials);
+            if (nextIndex !== this.currentIndex) {
+                this.currentIndex = nextIndex;
+                this.lastReturnedIndex = nextIndex;
+                return this.credentials[nextIndex].data;
             }
         }
-
-        // 2) 手动优先级顺序：面板拖动排序后，从上往下取第一个可用号。
-        //    压在会话粘性之前 —— 用户显式排了序，就不该被 30 分钟前的绑定覆盖。
-        //    黏性绑定仍在下面照常写入，所以同一会话后续仍落在同一个号上。
-        if (this.priorityOrder.length > 0) {
-            const pickedIndex = this._pickByPriority(validCredentials);
-            if (pickedIndex !== null) {
-                if (affinityKey) {
-                    this.sessionAffinity.set(affinityKey, {
-                        index: pickedIndex,
-                        expiresAt: Date.now() + TenantTokenManager.AFFINITY_TTL
-                    });
-                }
-                this._touchPick(pickedIndex);
-                return this.credentials[pickedIndex].data;
-            }
+        const current = validCredentials.find((vc) => vc.index === this.currentIndex);
+        if (current) {
+            this.lastReturnedIndex = current.index;
+            return this.credentials[current.index].data;
         }
 
-        // 3) 会话粘性：命中且该凭证仍可用则复用（不递增 usageCount）
-        if (affinityKey) {
-            const bound = this.sessionAffinity.get(affinityKey);
-            if (bound) {
-                if (currentValidIndices.includes(bound.index)) {
-                    bound.expiresAt = Date.now() + TenantTokenManager.AFFINITY_TTL;
-                    this._touchPick(bound.index);
-                    logger.debug(`Affinity hit: ${affinityKey} → credential #${bound.index}`);
-                    return this.credentials[bound.index].data;
-                }
-                // 绑定的凭证已不可用 → 解绑重选
-                this.sessionAffinity.delete(affinityKey);
-                logger.debug(`Affinity unbind (credential unavailable): ${affinityKey}`);
-            }
-        }
-
-        // 4) 选择
-        let pickedIndex;
-        if (this.selectionStrategy === 'weighted') {
-            pickedIndex = this._pickWeighted(validCredentials);
-        } else {
-            pickedIndex = this._pickRotate(validCredentials, currentValidIndices);
-        }
-
-        // 绑定会话（若本次是带 sessionKey 的聊天请求）
-        if (affinityKey) {
-            this.sessionAffinity.set(affinityKey, {
-                index: pickedIndex,
-                expiresAt: Date.now() + TenantTokenManager.AFFINITY_TTL
-            });
-        }
-
-        this._touchPick(pickedIndex);
+        // 2) 当前号不可用：按手动优先级（空则加载顺序）顺延到下一个可用号并固定
+        const pickedIndex = this._pickFromOrder(validCredentials);
+        this.currentIndex = pickedIndex;
+        this.lastReturnedIndex = pickedIndex;
         return this.credentials[pickedIndex].data;
     }
 
     /**
-     * 记录一次选择：刷新防惊群/闲置计时
-     */
-    _touchPick(index) {
-        const now = Date.now();
-        this.lastPickedAt.set(index, now);
-        this.lastUsedAt.set(index, now);
-        this.lastReturnedIndex = index;
-    }
-
-    /**
-     * 按手动优先级顺序选择：返回顺序里第一个可用的下标
+     * 按顺序（priorityOrder，空则加载顺序）取第一个可用的下标
      * @param {Array<{index:number}>} validCredentials - 已过滤掉冷却/禁用/过期的候选
-     * @returns {number|null} 无候选时返回 null（调用方落到后续策略）
+     * @returns {number}
      */
-    _pickByPriority(validCredentials) {
+    _pickFromOrder(validCredentials) {
         const valid = new Set(validCredentials.map((vc) => vc.index));
+        const keys = this.priorityOrder.length > 0
+            ? this.priorityOrder
+            : this.credentials.map((c) => basename(c.filePath));
         const ordered = [];
-        for (const key of this.priorityOrder) {
+        for (const key of keys) {
             const idx = this.credentials.findIndex((c) => basename(c.filePath) === key);
             if (idx >= 0 && valid.has(idx)) ordered.push(idx);
         }
-        if (ordered.length === 0) return null;
+        if (ordered.length === 0) return validCredentials[0].index;
         // 软降级：被降级的号临时排到有效队列末尾，但不改用户设定的 priorityOrder 本身，
         // 成功一次或降级窗口过期后自然回到原位。
         const normal = ordered.filter((idx) => !this.isSoftDemoted(idx));
@@ -847,122 +699,6 @@ class TenantTokenManager {
     }
 
     /**
-     * 轮换选择（保留 rotationCount 语义）
-     * @param {Array} validCredentials
-     * @param {Array} currentValidIndices
-     * @returns {number} 选中的索引
-     */
-    _pickRotate(validCredentials, currentValidIndices) {
-        const shouldRotate = this.autoRotationEnabled && this.rotationCount > 0;
-
-        if (!shouldRotate) {
-            return this.currentIndex;
-        }
-
-        if (this.usageCount >= this.rotationCount) {
-            const currentValidPosition = currentValidIndices.indexOf(this.currentIndex);
-            const nextValidPosition = (currentValidPosition + 1) % validCredentials.length;
-            this.currentIndex = currentValidIndices[nextValidPosition];
-            this.usageCount = 0;
-        }
-        this.usageCount++;
-        return this.currentIndex;
-    }
-
-    /**
-     * 闲置加权选择：weight = 闲置小时 × perHour（封顶），Top-N 短名单内加权随机
-     * 防惊群：跳过刚被选中的（minPickGap 内）；等权重时洗牌避免固定顺序偏置
-     * @param {Array} validCredentials
-     * @returns {number} 选中的索引
-     */
-    _pickWeighted(validCredentials) {
-        const now = Date.now();
-        const scored = validCredentials.map(({index}) => {
-            const last = this.lastUsedAt.get(index);
-            const idleHours = last ? (now - last) / 3600000 : Infinity;
-            const idleWeight = idleHours === Infinity
-                ? this.idleWeightMax
-                : Math.min(idleHours * this.idleWeightPerHour, this.idleWeightMax);
-            return {index, weight: idleWeight};
-        });
-
-        // 先按权重降序取 Top-N，再在短名单内加权随机
-        scored.sort((a, b) => b.weight - a.weight);
-        let candidates = scored.slice(0, this.topN);
-
-        // 防惊群：剔除 minPickGap 内刚被选中的
-        const fresh = candidates.filter(({index}) => {
-            const lastPick = this.lastPickedAt.get(index);
-            return !lastPick || now - lastPick >= this.minPickGap;
-        });
-        if (fresh.length > 0) candidates = fresh;
-
-        if (candidates.length === 1) return candidates[0].index;
-
-        // 等权重洗牌（Fisher-Yates），避免靠前索引垄断
-        const total = candidates.reduce((s, c) => s + c.weight, 0);
-        if (total <= 0) {
-            const j = Math.floor(Math.random() * candidates.length);
-            return candidates[j].index;
-        }
-        let r = Math.random() * total;
-        for (const c of candidates) {
-            r -= c.weight;
-            if (r <= 0) return c.index;
-        }
-        return candidates[candidates.length - 1].index;
-    }
-
-    /**
-     * 惰性清理过期的会话粘性绑定
-     */
-    _cleanupAffinity() {
-        if (this.sessionAffinity.size === 0) return;
-        const now = Date.now();
-        for (const [key, bind] of this.sessionAffinity) {
-            if (now >= bind.expiresAt) this.sessionAffinity.delete(key);
-        }
-    }
-
-    /**
-     * 解绑某会话（请求失败时调用）
-     *
-     * 必须用 affinityKeyOf 拼键：多 Key 之后绑定键带作用域前缀，
-     * 直接拿裸 sessionKey 去查永远 miss，这条解绑会变成死代码。
-     * @param {string} sessionKey
-     * @param {string} [affinityScope] - 与绑定时相同的命名空间
-     */
-    unbindSession(sessionKey, affinityScope) {
-        const key = TenantTokenManager.affinityKeyOf(sessionKey, affinityScope);
-        if (key && this.sessionAffinity.has(key)) {
-            this.sessionAffinity.delete(key);
-            logger.debug(`Affinity unbound on failure: ${key}`);
-            return;
-        }
-        // 兜底：未带作用域时把该会话在所有作用域下的绑定一并清掉。
-        // 调用方漏传 scope 时宁可多解绑一次，也不要让会话钉在坏号上。
-        if (sessionKey && affinityScope === undefined) {
-            const suffix = `:${sessionKey}`;
-            for (const existing of Array.from(this.sessionAffinity.keys())) {
-                if (existing === sessionKey || existing.endsWith(suffix)) {
-                    this.sessionAffinity.delete(existing);
-                    logger.debug(`Affinity unbound on failure (all scopes): ${existing}`);
-                }
-            }
-        }
-    }
-
-    /**
-     * 清空全部会话粘性绑定（手动切换凭证时调用）
-     */
-    clearAffinity() {
-        if (this.sessionAffinity.size > 0) {
-            this.sessionAffinity.clear();
-            logger.debug('All session affinity bindings cleared');
-        }
-    }
-
-    /**
      * 按凭证数据对象查索引（供路由层精确归因）
      * @param {Object} credentialData
      * @returns {number} 索引，未找到返回 -1
@@ -974,8 +710,8 @@ class TenantTokenManager {
     }
 
     /**
-     * 只读获取一个当前可用凭证（不推进轮换计数、不绑定会话）
-     * 用于模型列表等非聊天查询，避免其副作用干扰轮换节奏
+     * 只读获取一个当前可用凭证（不改变当前活跃号）
+     * 用于模型列表等非聊天查询，避免其副作用干扰调度
      * @param {Object} [opts]
      * @param {null|string[]} [opts.allowedFilenames] - 作用域白名单；null/省略 = 不限
      * @returns {Object|null}
@@ -983,22 +719,10 @@ class TenantTokenManager {
     peekCredential(opts = {}) {
         if (this.credentials.length === 0) return null;
         this._cleanupRateLimited();
-        // 三个分支都必须受作用域约束：任一处漏判都会让受限 Key 的模型列表
+        // 两个分支都必须受作用域约束：任一处漏判都会让受限 Key 的模型列表
         // 拿到白名单外账号所属站点的模型。
         const allowedSet = this._allowedSet(opts.allowedFilenames);
-        // 优先手动选择
-        if (
-            this.manualSelectedIndex !== null &&
-            this.manualSelectedIndex >= 0 &&
-            this.manualSelectedIndex < this.credentials.length &&
-            this._isAllowed(this.manualSelectedIndex, allowedSet) &&
-            !this.disabledIndexes.includes(this.manualSelectedIndex) &&
-            !this.isRateLimited(this.manualSelectedIndex) &&
-            !this.isTokenExpired(this.credentials[this.manualSelectedIndex].data)
-        ) {
-            return this.credentials[this.manualSelectedIndex].data;
-        }
-        // 其次当前轮换位
+        // 优先当前活跃号
         if (
             this.currentIndex >= 0 &&
             this.currentIndex < this.credentials.length &&
@@ -1009,8 +733,13 @@ class TenantTokenManager {
         ) {
             return this.credentials[this.currentIndex].data;
         }
-        // 最后第一个可用者
-        for (let i = 0; i < this.credentials.length; i++) {
+        // 其次按顺序第一个可用者（priorityOrder，空则加载顺序）
+        const keys = this.priorityOrder.length > 0
+            ? this.priorityOrder
+            : this.credentials.map((c) => basename(c.filePath));
+        for (const key of keys) {
+            const i = this.credentials.findIndex((c) => basename(c.filePath) === key);
+            if (i < 0) continue;
             if (
                 this._isAllowed(i, allowedSet) &&
                 !this.disabledIndexes.includes(i) &&
@@ -1397,13 +1126,8 @@ class TenantTokenManager {
                 this.disabledIndexes.push(index);
             }
             disabled = true;
-            if (this.manualSelectedIndex === index) this.manualSelectedIndex = null;
             if (this.currentIndex === index) {
-                const nextAvailable = this.credentials.findIndex(
-                    (_, i) => !this.disabledIndexes.includes(i) && !this.isTokenExpired(this.credentials[i].data)
-                );
-                this.currentIndex = nextAvailable >= 0 ? nextAvailable : 0;
-                this.usageCount = 0;
+                this.currentIndex = this._firstAvailableInOrder();
             }
             logger.warn(
                 `[CodeBuddy] 凭证 #${index} 连续 ${count} 次 refresh 明确拒绝，已禁用`
@@ -1510,7 +1234,7 @@ class TenantTokenManager {
     }
 
     /**
-     * 重置单项凭证的冷却状态（区别于 setManualCredential 的"清空全部"语义）
+     * 重置单项凭证的冷却状态
      * 仅清除目标 index 的冷却标记；可选同时解除禁用
      * 本方法不触发 broadcast（由调用方按需广播），避免集群广播往返风暴
      * @param {number} index - 凭证索引
@@ -1632,16 +1356,18 @@ class TenantTokenManager {
     /**
      * 新凭证入列后把它排到优先级第一位
      *
-     * 刻意不走 setManualCredential：那方法会顺带清空全池冷却标记，
-     * 而"加了个新号"不等于"其他号的冷却都不算数了"——那会把 402 余额不足
-     * 之类的真实状态一起抹掉。
+     * 不触碰其他号的冷却/禁用状态："加了个新号"不等于"其他号的冷却都不算数了"，
+     * 那会把 402 余额不足之类的真实状态一起抹掉。
      *
      * 用户已经排过序时不打断他的顺序：新号补到队尾排队。
      * @param {string} userId
      */
     autoSelectByUserId(userId) {
         if (!userId) return;
-        if (this.priorityOrder.length > 0) return;
+        if (this.priorityOrder.length > 0) {
+            // 已排过序时新账号由 _prunePriorityOrder 补到队尾，不改变当前活跃号
+            return;
+        }
         const idx = this.credentials.findIndex((c) => c.data.user_id === userId);
         if (idx < 0) return;
 
@@ -1651,9 +1377,8 @@ class TenantTokenManager {
             .map((c) => basename(c.filePath))
             .filter((f) => f !== key);
         this.priorityOrder = [key, ...others];
-        // 手动选择是旧机制，这里清掉避免它盖过优先级
-        this.manualSelectedIndex = null;
-        this.clearAffinity();
+        // 新号插到队首就是当前调度意图：让它成为当前活跃号
+        this.currentIndex = idx;
         this.saveState();
         broadcast('codebuddy-state-changed').catch(() => {});
         logger.debug(`New credential promoted to priority head: ${key}`);
@@ -1681,13 +1406,6 @@ class TenantTokenManager {
                 logger.warn(`Credential file already missing: ${filename}`);
             }
 
-            if (this.manualSelectedIndex === index) {
-                this.manualSelectedIndex = null;
-                logger.debug('Cleared manual selection because deleted credential was selected');
-            } else if (this.manualSelectedIndex !== null && this.manualSelectedIndex > index) {
-                this.manualSelectedIndex--;
-            }
-
             // 更新禁用索引：移除被删除的索引，大于它的索引减一
             this.disabledIndexes = this.disabledIndexes
                 .filter(i => i !== index)
@@ -1696,7 +1414,12 @@ class TenantTokenManager {
             // 同步平移限速索引，避免下标错位产生"幽灵冷却"
             this._shiftRateLimitedIndexes(index);
 
-            this.loadAllTokens();
+        const wasCurrent = this.currentIndex === index;
+        const currentKey = this._credentialKey(this.currentIndex);
+        this.loadAllTokens();
+        if (wasCurrent) {
+            this.currentIndex = this._firstAvailableInOrder();
+        }
             // 平移后的冷却按新下标对应的文件名重新落盘
             this.saveState();
             broadcast('codebuddy-credentials-changed').catch(() => {});
@@ -1705,76 +1428,6 @@ class TenantTokenManager {
             logger.error(`Failed to delete credential at index ${index}: ${error.message}`);
             return false;
         }
-    }
-
-    /**
-     * 手动选择凭证
-     * @param {number} index
-     * @returns {boolean}
-     */
-    setManualCredential(index) {
-        if (index >= 0 && index < this.credentials.length) {
-            this.manualSelectedIndex = index;
-            this.currentIndex = index;
-            // 切换活跃凭证时清除所有冷却标记与粘性绑定，立即生效（既有语义）
-            this.rateLimitedIndexes.clear();
-            this.modelCooldowns.clear();
-            this.failureStreaks.clear();
-            this.softStreaks.clear();
-            this.softDemoted.clear();
-            this.demotionStreaks.clear();
-            this.clearAffinity();
-            const filename = basename(this.credentials[index].filePath);
-            logger.debug(`Manually selected credential: ${filename} (index: ${index})`);
-            this.saveState();
-            broadcast('codebuddy-state-changed').catch(() => {});
-            return true;
-        } else {
-            logger.error(`Invalid credential index: ${index}`);
-            return false;
-        }
-    }
-
-    /**
-     * 清除手动选择
-     */
-    clearManualSelection() {
-        this.manualSelectedIndex = null;
-        logger.debug('Cleared manual credential selection, resumed automatic rotation');
-        this.saveState();
-    }
-
-    /**
-     * 修改轮换次数
-     * @param {number} count
-     */
-    setRotationCount(count) {
-        this.rotationCount = Math.max(1, parseInt(count, 10) || 1);
-        this.saveState();
-        logger.debug(`Rotation count set to: ${this.rotationCount}`);
-    }
-
-    /**
-     * 设置自动轮换
-     * @param {boolean} enabled
-     * @returns {boolean}
-     */
-    setAutoRotation(enabled) {
-        this.autoRotationEnabled = !!enabled;
-        this.saveState();
-        return this.autoRotationEnabled;
-    }
-
-    /**
-     * 切换自动轮换
-     * @returns {boolean}
-     */
-    toggleAutoRotation() {
-        this.autoRotationEnabled = !this.autoRotationEnabled;
-        const status = this.autoRotationEnabled ? 'enabled' : 'disabled';
-        logger.debug(`Auto rotation toggled: ${status}`);
-        this.saveState();
-        return this.autoRotationEnabled;
     }
 
     /**
@@ -1795,17 +1448,9 @@ class TenantTokenManager {
         } else {
             this.disabledIndexes.push(index);
             logger.debug(`Credential #${index} disabled: ${basename(this.credentials[index].filePath)}`);
-            // 如果禁用的是当前手动选中的凭证，清除手动选择
-            if (this.manualSelectedIndex === index) {
-                this.manualSelectedIndex = null;
-            }
-            // 如果禁用的是当前轮换到的凭证，重置到下一个可用凭证
+            // 禁用的是当前活跃号时，顺延到顺序里下一个可用号并固定
             if (this.currentIndex === index) {
-                const nextAvailable = this.credentials.findIndex(
-                    (_, i) => !this.disabledIndexes.includes(i) && !this.isTokenExpired(this.credentials[i].data)
-                );
-                this.currentIndex = nextAvailable >= 0 ? nextAvailable : 0;
-                this.usageCount = 0;
+                this.currentIndex = this._firstAvailableInOrder();
             }
         }
 
@@ -1819,14 +1464,30 @@ class TenantTokenManager {
      * @returns {Array}
      */
     getCredentialsInfo() {
-        // 先数一遍可路由账号：单号池时面板要把唯一的那个标成"活跃"
-        // （单号池没有轮换，游标可能指不到它，仅凭 currentIndex 会漏标）
-        let routableCount = 0;
+        // 活跃号判定与选号规则一致：当前活跃号可用就是它；否则按顺序第一个可用的号
+        let activeIndex = null;
         for (let i = 0; i < this.credentials.length; i++) {
             if (this.disabledIndexes.includes(i)) continue;
             if (this.isRateLimited(i)) continue;
             if (this.isTokenExpired(this.credentials[i].data)) continue;
-            routableCount++;
+            if (i === this.currentIndex) {
+                activeIndex = i;
+                break;
+            }
+        }
+        const orderedKeys = this.priorityOrder.length > 0
+            ? this.priorityOrder
+            : this.credentials.map((c) => basename(c.filePath));
+        if (activeIndex === null) {
+            for (const key of orderedKeys) {
+                const i = this.credentials.findIndex((c) => basename(c.filePath) === key);
+                if (i < 0) continue;
+                if (this.disabledIndexes.includes(i)) continue;
+                if (this.isRateLimited(i)) continue;
+                if (this.isTokenExpired(this.credentials[i].data)) continue;
+                activeIndex = i;
+                break;
+            }
         }
 
         const list = this.credentials.map((cred, index) => {
@@ -1934,13 +1595,8 @@ class TenantTokenManager {
                 breakerThreshold: TenantTokenManager.BREAKER_THRESHOLD,
                 priorityRank: this.priorityOrder.length > 0
                     ? this.priorityOrder.indexOf(filename)
-                    : -1,
-                isManualSelected: index === this.manualSelectedIndex,
-                isCurrentRotation: index === this.currentIndex,
-                // 全池只剩这一个可路由账号时，它必然是下一个请求会用的号：
-                // 「轮换」在单号池里没有意义，面板据此直接标成「活跃」，不必依赖
-                // 手动选择或优先级排序（否则没排过序的用户会看到没有任何号是活跃的）。
-                isOnlyRoutable: routableCount === 1 && unroutableReason === null,
+                    : orderedKeys.indexOf(filename),
+                isActive: activeIndex === index && unroutableReason === null,
                 isRoutable: unroutableReason === null,
                 unroutableReason,
                 tokenType: data.token_type || 'Bearer',
@@ -1960,22 +1616,17 @@ class TenantTokenManager {
         // 若这里仍按文件加载顺序给出，拖完松手后 loadCredentials 会把顺序排回去，
         // 用户看到的就是"拖了但没生效"。
         // index 保留原始下标不动 —— 删除/禁用/设活跃都靠它定位。
-        if (this.priorityOrder.length > 0) {
-            list.sort((a, b) => a.priorityRank - b.priorityRank);
-        }
+        list.sort((a, b) => a.priorityRank - b.priorityRank);
         return list;
     }
 
     /**
-     * 获取轮换摘要（供管理面板标题徽标使用）
-     * @returns {{currentIndex: number, manualSelectedIndex: number|null, autoRotationEnabled: boolean, rotationCount: number, rateLimitedCount: number}}
+     * 获取调度摘要（供管理面板标题徽标使用）
+     * @returns {{currentIndex: number, rateLimitedCount: number, modelCooldownCount: number, softDemotedCount: number, priorityOrderEnabled: boolean}}
      */
     getRotationInfo() {
         return {
             currentIndex: this.currentIndex,
-            manualSelectedIndex: this.manualSelectedIndex,
-            autoRotationEnabled: this.autoRotationEnabled,
-            rotationCount: this.rotationCount,
             rateLimitedCount: this.rateLimitedIndexes.size,
             modelCooldownCount: this.modelCooldowns.size,
             softDemotedCount: this.softDemoted.size,
@@ -1992,45 +1643,16 @@ class TenantTokenManager {
             return {status: 'no_credentials'};
         }
 
-        if (
-            this.manualSelectedIndex !== null &&
-            this.manualSelectedIndex >= 0 &&
-            this.manualSelectedIndex < this.credentials.length
-        ) {
-            const credential = this.credentials[this.manualSelectedIndex];
-            return {
-                status: 'manual_selected',
-                index: this.manualSelectedIndex,
-                filename: basename(credential.filePath),
-                userId: credential.data.user_id || 'unknown'
-            };
-        }
-
         if (this.currentIndex < 0 || this.currentIndex >= this.credentials.length) {
-            this.currentIndex = 0;
-        }
-
-        if (!this.autoRotationEnabled) {
-            const credential = this.credentials[this.currentIndex];
-            return {
-                status: 'auto_rotation_disabled',
-                index: this.currentIndex,
-                filename: basename(credential.filePath),
-                userId: credential.data.user_id || 'unknown',
-                rotationCount: this.rotationCount,
-                autoRotationEnabled: false
-            };
+            this.currentIndex = this._firstAvailableInOrder();
         }
 
         const credential = this.credentials[this.currentIndex];
         return {
-            status: 'auto_rotation',
+            status: 'active',
             index: this.currentIndex,
             filename: basename(credential.filePath),
-            userId: credential.data.user_id || 'unknown',
-            usageCount: this.usageCount,
-            rotationCount: this.rotationCount,
-            autoRotationEnabled: true
+            userId: credential.data.user_id || 'unknown'
         };
     }
 

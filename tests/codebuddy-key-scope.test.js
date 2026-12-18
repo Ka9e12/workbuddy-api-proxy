@@ -8,10 +8,9 @@ import {TenantTokenManager} from '../src/services/codebuddy/tenant-token-manager
 /**
  * API Key 作用域对选号的约束。
  *
- * 三条必须守住的旁路（漏一条就是完整越权）：
+ * 两条必须守住的旁路（漏一条就是完整越权）：
  * 1. 主路径：候选集构建阶段的过滤
- * 2. 手动选中 manualSelectedIndex：它不走候选集
- * 3. 全池兜底 _selectFallback：v0 冷却时直接返回，同样不看候选集
+ * 2. 全池兜底 _selectFallback：v0 冷却时直接返回，同样不看候选集
  */
 
 async function withManager(names, run, options = {}) {
@@ -52,11 +51,12 @@ test('白名单为空数组 = 显式全禁，返回 null（不退化成分不限
     });
 });
 
-test('不传 allowedFilenames 时行为与改动前一致（轮转覆盖全部）', async () => {
+test('不传 allowedFilenames 时连续选号固定在当前活跃号', async () => {
     await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
         const seen = new Set();
         for (let i = 0; i < 3; i++) seen.add(tm.getNextCredential({}).user_id);
-        assert.equal(seen.size, 3);
+        assert.equal(seen.size, 1);
+        assert.ok(seen.has('u0'));
     });
 });
 
@@ -79,43 +79,38 @@ test('白名单内只有被禁用的号时返回 null，不回落到白名单外
     });
 });
 
-test('手动选中指向白名单外时被拦，落到白名单内', async () => {
+test('当前活跃号在白名单外时，改选白名单内的号', async () => {
     await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
-        tm.setManualCredential(2); // c，不在白名单里
+        tm.currentIndex = 2; // c，不在白名单里
         const cred = tm.getNextCredential({allowedFilenames: ['a.json']});
         assert.equal(cred.user_id, 'u0');
-        // 不能顺手把用户的手动选择清掉：作用域恢复后还得回到 c
-        assert.equal(tm.manualSelectedIndex, 2);
-        assert.equal(tm.getNextCredential({}).user_id, 'u2');
+        // 当前活跃号顺延并固定在白名单内的 a，作用域恢复后也不切回 c
+        assert.equal(tm.currentIndex, 0);
+        assert.equal(tm.getNextCredential({}).user_id, 'u0');
     });
 });
 
-test('手动选中在白名单内时优先于轮转', async () => {
+test('当前活跃号在白名单内时一直使用它', async () => {
     await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
-        tm.setManualCredential(1); // b
+        tm.setPriorityOrder(['b.json', 'c.json', 'a.json']);
         for (let i = 0; i < 3; i++) {
             assert.equal(tm.getNextCredential({allowedFilenames: ['b.json', 'c.json']}).user_id, 'u1');
         }
     });
 });
 
-test('peekCredential 三个分支都受作用域约束', async () => {
+test('peekCredential 各分支都受作用域约束', async () => {
     await withManager(['a.json', 'b.json'], (tm) => {
-        // 分支 1：手动选中
-        tm.setManualCredential(1);
-        assert.equal(tm.peekCredential({allowedFilenames: ['a.json']}).user_id, 'u0');
-
-        // 分支 2：当前轮转位
-        tm.clearManualSelection();
+        // 分支 1：当前活跃号在白名单外
         tm.currentIndex = 1;
         assert.equal(tm.peekCredential({allowedFilenames: ['a.json']}).user_id, 'u0');
 
-        // 分支 3：遍历首个可用
+        // 分支 2：当前活跃号不可用且白名单内也没有可用号
         tm.currentIndex = 1;
         tm.toggleCredentialDisable(0);
         // a 被禁用后白名单里没有可用号
         assert.equal(tm.peekCredential({allowedFilenames: ['a.json']}), null);
-        // 不限作用域时能拿到 b（手动已清、轮转位是 1）
+        // 不限作用域时能拿到 b
         assert.equal(tm.peekCredential().user_id, 'u1');
     });
 });
@@ -128,31 +123,18 @@ test('优先级队列在白名单内仍然生效', async () => {
     });
 });
 
-test('不同 affinityScope 下同一 sessionKey 各自绑定，不互相解绑', async () => {
+test('带 sessionKey 的请求不再产生会话粘性状态，仍按全局活跃号调度', async () => {
     await withManager(['a.json', 'b.json', 'c.json'], (tm) => {
-        // 每个作用域里都留两个以上候选，才会走到粘性绑定逻辑
-        // （单账号池直接返回，不写粘性）
-        const first = tm.getNextCredential({sessionKey: 's1', affinityScope: 'k1:2', allowedFilenames: ['a.json', 'b.json']});
-        const second = tm.getNextCredential({sessionKey: 's1', affinityScope: 'k2:2', allowedFilenames: ['b.json', 'c.json']});
-        assert.ok(first && second);
-
-        // 两个作用域都还在，没有互相删掉对方的绑定
-        assert.equal(tm.sessionAffinity.size, 2);
-        const again = tm.getNextCredential({sessionKey: 's1', affinityScope: 'k1:2', allowedFilenames: ['a.json', 'b.json']});
-        assert.equal(again.user_id, first.user_id, '同一作用域内粘性仍然命中');
+        const first = tm.getNextCredential({sessionKey: 's1'});
+        const second = tm.getNextCredential({sessionKey: 's2'});
+        assert.equal(first.user_id, 'u0');
+        assert.equal(second.user_id, 'u0');
+        assert.equal('sessionAffinity' in tm, false);
     });
 });
 
-test('不传 affinityScope 时粘性键与旧实现一致（纯 sessionKey）', async () => {
+test('单账号作用域直接返回该账号，并把当前活跃号固定到它', async () => {
     await withManager(['a.json', 'b.json'], (tm) => {
-        tm.getNextCredential({sessionKey: 'plain-session'});
-        assert.ok(tm.sessionAffinity.has('plain-session'));
-    });
-});
-
-test('单账号池直接返回该账号，不写粘性也不推进轮转计数', async () => {
-    await withManager(['a.json', 'b.json'], (tm) => {
-        const before = tm.currentIndex;
         for (let i = 0; i < 3; i++) {
             const cred = tm.getNextCredential({
                 sessionKey: 'only-one',
@@ -160,9 +142,7 @@ test('单账号池直接返回该账号，不写粘性也不推进轮转计数',
             });
             assert.equal(cred.user_id, 'u1');
         }
-        // 没有轮换可言，游标不该被这个 Key 的请求带跑
-        assert.equal(tm.currentIndex, before);
-        assert.equal(tm.sessionAffinity.size, 0);
+        assert.equal(tm.currentIndex, 1);
     });
 });
 

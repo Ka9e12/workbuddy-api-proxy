@@ -935,7 +935,6 @@
             const API_BASE = '/codebuddyFE';
             let currentAuthState = null;
             let pollInterval = null;
-            let manualSelectedIndex = null;
             let apiKeyPlain = '';
             let apiKeyMasked = '';
             /** @type {Array<Object>} 面板展示用的 Key 列表 */
@@ -987,7 +986,6 @@
                 try {
                     const response = await fetch(API_BASE + '/status');
                     const data = await response.json();
-                    manualSelectedIndex = data.manualSelectedIndex;
                     flashWindowsState = data.flashWindows || {};
                     quotaWindowsState = data.quotaWindows || null;
 
@@ -1614,9 +1612,7 @@
                             : ''
                     }</h2>
                     <p style="font-size:0.8rem;color:#6b7280;margin:-6px 0 12px;">
-                        按住 ⠿ 拖动可调整优先级，或用「置顶」把某个号挪到第一位。排在上面的号优先接单，冷却/禁用/过期时自动顺延到下一个。
-                        没拖动过则按原来的轮转方式分配。
-                        <button class="btn btn-secondary btn-small" style="margin-left:8px;" onclick="clearPriorityOrder()">恢复自动轮转</button>
+                        按住 ⠿ 拖动可调整优先级，或用「置顶」把某个号挪到第一位。当前账号可用时一直使用它，冷却/禁用/过期/模型冷却时按顺序顺延到下一个可用账号并固定下来，更靠前的账号恢复后不会自动切回。
                     </p>
                     <div id="credentialsList">
                         <div class="empty-state"><p>加载中...</p></div>
@@ -1940,19 +1936,8 @@
                                     }
                                 }
                                 statusParts.push('上游: ' + shortUrl);
-                                // 「活跃」= 下一个请求实际会用的号。
-                                // 优先级模式下就是队首（priorityRank 0）且当前可用；
-                                // 没排过序时退回手动选择/轮转视角。
-                                const isTop = cred.priorityRank === 0;
-                                const isActive =
-                                    !cred.isDomainBlocked &&
-                                    !cred.isDisabled &&
-                                    !cred.isExpired &&
-                                    !cred.isRateLimited &&
-                                    (cred.isOnlyRoutable ||
-                                        (cred.priorityRank >= 0
-                                            ? isTop
-                                            : cred.index === manualSelectedIndex));
+                                // 「活跃」由后端按调度规则算好：当前活跃号可用就是它，否则按顺序第一个可用的号
+                                const isActive = !!cred.isActive;
                                 let itemClass = cred.isDomainBlocked
                                     ? 'domain-blocked'
                                     : cred.isDisabled
@@ -1964,14 +1949,17 @@
                                           : '';
                                 if (isActive) itemClass = 'active-credential';
                                 const toggleBtn =
-                                    cred.isDomainBlocked || cred.isDisabled
+                                    cred.isDomainBlocked
                                         ? ''
-                                        : '<button class="btn btn-warning btn-small" onclick="toggleCredentialDisable(' +
+                                        : '<button class="btn ' +
+                                          (cred.isDisabled ? 'btn-secondary' : 'btn-warning') +
+                                          ' btn-small" onclick="toggleCredentialDisable(' +
                                           cred.index +
-                                          ')">禁用</button>';
+                                          ')">' +
+                                          (cred.isDisabled ? '启用' : '禁用') +
+                                          '</button>';
                                 // 「置顶」= 把这一行挪到优先级队列第一位，与拖动排序同一个机制。
-                                // 不再用只影响单个号的 manualSelectedIndex：那套会顺带清空全池冷却，
-                                // 语义又和拖动排序重复，用户根本分不清两者差别。
+                                // 排序决定当前号不可用时的顺延顺序，不与其它选择机制混用。
                                 const topBtn =
                                     !cred.isDomainBlocked && !cred.isDisabled && cred.priorityRank !== 0
                                         ? '<button class="btn btn-primary btn-small" onclick="moveCredentialToTop(' +
@@ -2170,21 +2158,6 @@
                 } catch (error) {
                     showToast('保存失败: ' + error.message, 'error');
                     loadCredentials();
-                }
-            }
-
-            async function clearPriorityOrder() {
-                try {
-                    const response = await fetch(API_BASE + '/credentials/priority-clear', {method: 'POST'});
-                    const data = await response.json();
-                    if (response.ok) {
-                        showToast(data.message || '已恢复自动轮转');
-                        loadCredentials();
-                    } else {
-                        showToast(data.error || '操作失败', 'error');
-                    }
-                } catch (error) {
-                    showToast('操作失败: ' + error.message, 'error');
                 }
             }
 

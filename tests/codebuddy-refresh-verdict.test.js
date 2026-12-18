@@ -48,14 +48,12 @@ async function resetAccounts(accounts) {
     const tm = credentialStore.getTokenManager();
     tm.credentials = [];
     tm.disabledIndexes = [];
-    tm.sessionAffinity.clear();
     tm.rateLimitedIndexes.clear();
     tm.modelCooldowns.clear();
     tm.failureStreaks.clear();
     tm.softStreaks.clear();
     tm.sessionDeadFails.clear();
     tm.priorityOrder = [];
-    tm.manualSelectedIndex = null;
     tm.currentIndex = 0;
     tm.loadAllTokens();
     return tm;

@@ -170,7 +170,6 @@ async function handleStatus(req, res) {
         credentialCount: tm.credentials?.length || 0,
         apiKeyPrefix: apiInfo.prefix,
         apiKeyPlain: apiInfo.apiKeyPlain,
-        manualSelectedIndex: tm.manualSelectedIndex,
         usage,
         flashWindows: credentialStore.getFlashWindows(),
         quotaWindows: credentialStore.getQuotaWindows(),
@@ -819,7 +818,7 @@ async function handleRegenerateApiKeyById(req, res) {
 }
 
 /**
- * 凭证操作（list/delete/select/toggle-disable）
+ * 凭证操作（list/delete/reorder/toggle-disable/reset-ratelimit）
  */
 function handleCredentials(req, res, action) {
     const manager = credentialStore.getTokenManager();
@@ -828,8 +827,7 @@ function handleCredentials(req, res, action) {
         switch (action) {
             case 'list': {
                 const credentials = manager.getCredentialsInfo();
-                const rotation = manager.getRotationInfo();
-                sendJson(res, 200, {credentials, rotation});
+                sendJson(res, 200, {credentials});
                 break;
             }
             case 'delete': {
@@ -856,26 +854,6 @@ function handleCredentials(req, res, action) {
                 });
                 break;
             }
-            case 'select': {
-                const chunks = [];
-                req.on('data', (chunk) => chunks.push(chunk));
-                req.on('end', () => {
-                    try {
-                        const body = Buffer.concat(chunks).toString('utf8');
-                        const data = JSON.parse(body);
-                        const {index} = data;
-                        const success = manager.setManualCredential(index);
-                        if (success) {
-                            sendJson(res, 200, {message: `凭证 #${index + 1} 已手动选择`});
-                        } else {
-                            sendJson(res, 400, {error: '无效的索引'});
-                        }
-                    } catch (error) {
-                        sendJson(res, 500, {error: error.message});
-                    }
-                });
-                break;
-            }
             case 'reorder': {
                 // 拖动排序结果：传文件名数组（稳定键），不传下标
                 const chunks = [];
@@ -892,7 +870,7 @@ function handleCredentials(req, res, action) {
                         const success = manager.setPriorityOrder(order);
                         if (success) {
                             sendJson(res, 200, {
-                                message: '优先级已保存，下一个请求起按新顺序选号'
+                                message: '优先级已保存，当前账号不可用时按新顺序顺延'
                             });
                         } else {
                             sendJson(res, 400, {error: '没有匹配的凭证'});
@@ -901,11 +879,6 @@ function handleCredentials(req, res, action) {
                         sendJson(res, 500, {error: error.message});
                     }
                 });
-                break;
-            }
-            case 'priority-clear': {
-                manager.clearPriorityOrder();
-                sendJson(res, 200, {message: '已恢复自动轮转'});
                 break;
             }
             case 'toggle-disable': {
@@ -1344,14 +1317,8 @@ export async function routeCodebuddyFrontend(req, res) {
     if (pathname === '/codebuddyFE/credentials/delete' && method === 'POST') {
         return handleCredentials(req, res, 'delete');
     }
-    if (pathname === '/codebuddyFE/credentials/select' && method === 'POST') {
-        return handleCredentials(req, res, 'select');
-    }
     if (pathname === '/codebuddyFE/credentials/reorder' && method === 'POST') {
         return handleCredentials(req, res, 'reorder');
-    }
-    if (pathname === '/codebuddyFE/credentials/priority-clear' && method === 'POST') {
-        return handleCredentials(req, res, 'priority-clear');
     }
     if (pathname === '/codebuddyFE/credentials/toggle-disable' && method === 'POST') {
         return handleCredentials(req, res, 'toggle-disable');
