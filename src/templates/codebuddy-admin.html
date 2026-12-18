@@ -1851,10 +1851,13 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                                   const resetText = c.resetAt
                                                       ? '，' + new Date(c.resetAt).toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false}) + ' 重置'
                                                       : '';
+                                                  // 额度锁直接说人话（今日额度已用完，几点重置），不再显示「锁 10h51m」；
+                                                  // 其它来源（限流软冷却等）仍保留剩余时长
+                                                  const lockText = c.source === 'quota'
+                                                      ? '今日额度已用完' + (c.resetAt ? resetText : '（还剩 ' + c.remainingStr + '）')
+                                                      : '暂时受限' + (c.resetAt ? resetText : '（还剩 ' + c.remainingStr + '）');
                                                   return '<span class="badge-modellock" title="该模型上游用量超限，账号整体仍可用' + escapeHtml(resetText) + '">' +
-                                                      escapeHtml(c.model) +
-                                                      ' 锁 ' +
-                                                      c.remainingStr +
+                                                      escapeHtml(c.model) + ' ' + lockText +
                                                       '</span>';
                                               })
                                               .join('')
