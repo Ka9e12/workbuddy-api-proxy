@@ -332,6 +332,15 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
 .metric-label { font-size: 12px; color: var(--text-2); margin-top: 2px; }
 .metric-hint { font-size: 12px; color: var(--text-3); margin-top: 2px; line-height: 1.35; }
 .metric-emph { font-size: 13px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.metric-source { display: block; font-size: 12px; color: var(--text-2); font-weight: 550; margin-top: 4px; line-height: 1.45; overflow-wrap: anywhere; }
+.metric-note { display: block; font-size: 12px; color: var(--text-3); line-height: 1.45; margin-top: 1px; }
+.expiry-spotlight { margin-top: 12px; padding: 12px 14px; background: #fffbf5; border: 1px solid #fde4c8; border-left: 3px solid #f59e0b; border-radius: 10px; }
+.expiry-spotlight-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.expiry-spotlight-label { font-size: 12px; font-weight: 650; color: #b45309; letter-spacing: 0.02em; }
+.expiry-spotlight-when { font-size: 15px; font-weight: 700; color: #111113; font-variant-numeric: tabular-nums; }
+.expiry-spotlight-date { font-size: 12px; font-weight: 550; color: var(--text-3); margin-left: 8px; }
+.expiry-spotlight-source { font-size: 13.5px; font-weight: 600; color: #1d1d1f; margin-top: 4px; overflow-wrap: anywhere; }
+.expiry-spotlight-note { font-size: 12.5px; color: var(--text-2); margin-top: 2px; line-height: 1.5; }
 
 .realm-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .realm-head strong { font-size: 15px; font-weight: 700; color: #111113; }
@@ -2467,12 +2476,9 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 if (d >= 365) return '长期有效';
                 // 与 expiryBadgeHtml 同样用 floor，两处必须一致，
                 // 否则同一个包主卡说 14 天、徽章说 13 天
-                const text = d <= 3
+                return d <= 3
                     ? Math.floor(d) + ' 天后（即将作废）'
                     : Math.floor(d) + ' 天后';
-                return expiry.cycleBased
-                    ? text + '<span class="metric-hint">本月额度清零</span>'
-                    : text;
             }
 
             /**
@@ -2567,10 +2573,12 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     const allUsed = group.reduce((s, a) => s + Number(a.allTime?.used || 0), 0);
 
                     let soonest = null;
+                    let soonestAccount = '';
                     for (const a of group) {
-                        if (a.soonestExpiry && (!soonest || a.soonestExpiry.at < soonest.at)) {
-                            soonest = a.soonestExpiry;
-                        }
+                    if (a.soonestExpiry && (!soonest || a.soonestExpiry.at < soonest.at)) {
+                        soonest = a.soonestExpiry;
+                        soonestAccount = a.email || a.userId || '未知账号';
+                    }
                     }
 
                     // 本月账本按包刷新日（CycleStartTime）归属，订阅包每月 1 日刷新，
@@ -2585,26 +2593,22 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         metricCard('当前可用积分', fmt(totalAvailable), '#10b981', '这个站现在能花的部分') +
                         metricCard('本月已花费', fmt(totalUsed), '#6b7280', '本月领取的积分里用掉的') +
                         metricCard('本月累计领取总额度', fmt(totalCapacity), '#1f2937', '本月所有积分包的面额之和') +
-                        metricCard(
-                            '最近一次作废',
-                            expiryTextHtml(soonest),
-                            '#f59e0b',
-                            soonest
-                                // 只说到期日不够——用户真正关心的是"这一批里还有多少钱要打水漂"，
-                                // 所以把即将到期那一包的剩余额度直接写在卡上
-                                ? (soonest.cycleBased ? '届时本周期未用完的额度清零' : '届时未用完的会清零') +
-                                  '，那一包还剩 <span class="metric-emph">' + fmt(soonest.remain) + '</span> 分'
-                                : '没有即将到期的包'
-                        ) +
                         '</div>' +
-                        quotaBarHtml(allUsed, allCapacity) +
-                        '<div style="font-size:0.75rem;color:#6b7280;margin-top:8px;">' +
+                        // 最早到期的包单独占一行：账号、包名、剩余积分、到期后果分层排布，
+                        // 比塞在四张指标卡的一格里好读得多
                         (soonest
-                            ? (soonest.cycleBased
-                                ? '本月这批额度 ' + expiryBadgeHtml(soonest) + ' 清零，还剩 <span class="metric-emph">' + fmt(soonest.remain) + '</span> 分'
-                                : '最早的一批 ' + expiryBadgeHtml(soonest) + ' 到期，那一包里还有 <span class="metric-emph">' + fmt(soonest.remain) + '</span> 分')
-                            : '当前没有即将到期的包') +
-                        '</div>' +
+                            ? '<div class="expiry-spotlight">' +
+                              '<div class="expiry-spotlight-head"><span class="expiry-spotlight-label">最早到期</span>' +
+                              '<span class="expiry-spotlight-when">' + expiryTextHtml(soonest) +
+                              (soonest.at ? '<span class="expiry-spotlight-date">' +
+                                  new Date(soonest.at).toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false}) +
+                                  '</span>' : '') + '</span></div>' +
+                              '<div class="expiry-spotlight-source">' + escapeHtml(soonestAccount) + ' · ' + escapeHtml(soonest.name || '积分包') + '</div>' +
+                              '<div class="expiry-spotlight-note">还剩 <span class="metric-emph">' + fmt(soonest.remain) + '</span> 分，' +
+                              (soonest.cycleBased ? '本周期结束未用完将清零' : '到期未用完将作废') + '</div>' +
+                              '</div>'
+                            : '') +
+                        quotaBarHtml(allUsed, allCapacity) +
                         '</div>'
                     );
                 };
@@ -2632,7 +2636,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                   : Math.floor(hrs / 24) + ' 天';
                           return '<li>' + escapeHtml(p.account) + ' · ' + escapeHtml(p.name || '积分包') +
                               '：剩 ' + fmt(p.remain) + ' 积分，约 ' + when +
-                              (p.cycleBased ? '（本月额度清零）' : '后作废') + '</li>';
+                              (p.cycleBased ? '后本周期清零' : '后作废') + '</li>';
                       }).join('') +
                       '</ul></div>'
                     : '';
