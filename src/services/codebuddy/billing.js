@@ -33,27 +33,6 @@ const BILLING_PATH = '/v2/billing/meter/';
 // 积分快照的"待刷新"阈值（毫秒）：10 分钟
 const CREDITS_STALE_MS = 10 * 60 * 1000;
 
-// 21A 权益（新手礼包/异常补偿）状态端点：注意**没有 /v2 前缀**，带 /v2 会 404。
-// 与积分接口同域同头，但路径挂在 /billing/meter/ 下。
-const BENEFIT_STATUS_PATHS = {
-    compensation: '/billing/meter/compensation-status',
-    gift: '/billing/meter/check-gift-claimed'
-};
-
-const BENEFIT_TITLES = {
-    compensation: '模型服务异常补偿',
-    gift: '新人首月赠送'
-};
-
-// 21A 权益临期阈值：3 天内到期视为临期
-export const BENEFIT_URGENT_DAYS = 3;
-
-// 21A 权益状态缓存：活动状态不会频繁变化，面板轮询时避免每号每轮都打两个只读请求
-export const BENEFIT_CACHE_MS = 30 * 60 * 1000;
-
-// 按账号缓存权益查询结果（进程内，不落盘）
-const benefitCache = new Map();
-
 /**
  * 解析数值为非负 number；非法值按 0 处理
  */
@@ -121,11 +100,6 @@ export function summarizePackages(packages, now = new Date()) {
     let monthCount = 0;
     let soonestExpiry = null;
     let soonestTs = Infinity;
-    // 21A 临期提醒：72 小时内会作废的积分包（只含有余额且即将到期的包，按到期时间升序）。
-    // 单个 soonestExpiry 只够画「最近一次作废」，提醒需要把所有快过期的钱都列出来，
-    // 否则用户只看得到最早那一个，后面几批快过期的余额仍会被默默清零。
-    const expiringPackages = [];
-    const EXPIRING_WINDOW_MS = 72 * 60 * 60 * 1000;
 
     // 可用余额：账上现在真能花的部分（未过期且还有余额，不按领取月份过滤）。
     // 与本月口径的区别在月初最明显：上月领的包没花完，本月主卡若只算本月新领的
@@ -200,16 +174,6 @@ export function summarizePackages(packages, now = new Date()) {
                     cycleBased
                 };
             }
-            if (expiry > now.getTime() && expiry - now.getTime() <= EXPIRING_WINDOW_MS) {
-                expiringPackages.push({
-                    at: expiry,
-                    hoursLeft: (expiry - now.getTime()) / 3600000,
-                    daysLeft: (expiry - now.getTime()) / 86400000,
-                    name: p.PackageName || '积分包',
-                    remain: r,
-                    cycleBased
-                });
-            }
         }
     }
 
@@ -227,8 +191,6 @@ export function summarizePackages(packages, now = new Date()) {
         available,
         availablePackages: availableCount,
         soonestExpiry,
-        // 72 小时内会作废的包（升序），供临期提醒使用
-        expiringPackages: expiringPackages.sort((a, b) => a.at - b.at),
         allTime: {
             capacity: allCapacity,
             remaining: allRemaining,
@@ -372,106 +334,6 @@ export async function queryCredits(credential) {
     }
 
     return summarizePackages(packages);
-}
-
-/**
- * 解析上游权益时间字段（本地时间 `YYYY-MM-DD HH:MM:SS`，无时区）
- * 与计费接口的北京时间口径一致，按 +08:00 解析。
- * @param {*} raw
- * @returns {number} 毫秒时间戳；无法解析返回 0
- */
-function parseBenefitTime(raw) {
-    if (!raw || typeof raw !== 'string') return 0;
-    const ms = Date.parse(raw.trim().replace(' ', 'T') + '+08:00');
-    return Number.isFinite(ms) ? ms : 0;
-}
-
-/**
- * 把上游权益状态汇总成面板/CLI 可用的展示对象（纯函数，便于单测）
- *
- * 口径（与参考实现一致）：
- * - state：claimed 优先（活动结束后 claimed 仍为真）→ claimed；
- *   active 为真且未领 → claimable；否则 expired
- * - daysLeft：剩余天数向上取整，最小为 0
- * - urgent：仅可领且 daysLeft <= BENEFIT_URGENT_DAYS（3 天）
- * - 已领取/已过期的不进入「可领」列表，但保留在结果里供调试
- *
- * @param {Object<string, Object>} rawBenefits - {compensation?: data, gift?: data}
- * @param {number} [nowMs=Date.now()] - 当前毫秒时间戳
- * @returns {Array<{kind, title, active, claimed, creditNum, endsAtMs, daysLeft, state, urgent}>}
- */
-export function summarizeBenefits(rawBenefits, nowMs = Date.now()) {
-    const out = [];
-    for (const kind of Object.keys(BENEFIT_STATUS_PATHS)) {
-        const data = rawBenefits && rawBenefits[kind];
-        if (!data || typeof data !== 'object') continue;
-        const creditNum = Number(data.credit_num) || 0;
-        const endsAtMs = parseBenefitTime(data.end_time);
-        const daysLeft = endsAtMs ? Math.max(0, Math.ceil((endsAtMs - nowMs) / 86400000)) : null;
-        const claimable = Boolean(data.active) && !data.claimed && creditNum > 0;
-        let state = 'expired';
-        if (data.claimed) state = 'claimed';
-        else if (claimable) state = 'claimable';
-        out.push({
-            kind,
-            title: BENEFIT_TITLES[kind] || kind,
-            active: data.active === true,
-            claimed: data.claimed === true,
-            creditNum,
-            endsAtMs,
-            daysLeft,
-            state,
-            urgent: state === 'claimable' && daysLeft !== null && daysLeft <= BENEFIT_URGENT_DAYS
-        });
-    }
-    return out;
-}
-
-/**
- * 查询单个账号的权益状态（未知补偿/新人礼包）
- *
- * 路径不带 /v2 前缀；两个端点并行读取，单个失败不影响另一个。
- * 结果带 30 分钟进程内缓存，避免面板轮询时每号每轮都打两个请求。
- * @param {Object} credential
- * @param {Object} [options]
- * @param {number} [options.now]
- * @param {boolean} [options.useCache=true]
- * @returns {Promise<{benefits: Array, updatedAt: number}>}
- */
-export async function queryCredentialBenefits(credential, {now = Date.now(), useCache = true} = {}) {
-    if (!credential || !credential.bearer_token) return {benefits: [], updatedAt: now};
-    const cacheKey = credential.user_id || credential.email || credential.bearer_token.slice(-16);
-    if (useCache) {
-        const hit = benefitCache.get(cacheKey);
-        if (hit && now - hit.updatedAt < BENEFIT_CACHE_MS) return hit;
-    }
-
-    const read = async (kind) => {
-        try {
-            const response = await request(billingOriginFor(credential) + BENEFIT_STATUS_PATHS[kind], {
-                method: 'POST',
-                headers: billingHeaders(credential),
-                body: '{}',
-                timeout: 20000
-            });
-            if (response.status !== 200) return undefined;
-            const raw = await readBody(response.body);
-            const json = JSON.parse(raw);
-            if (!json || typeof json !== 'object' || json.code !== 0) return undefined;
-            return json.data || {};
-        } catch {
-            // 单端点失败吞掉，不影响另一个；权益查询失败也不应拖垮积分查询
-            return undefined;
-        }
-    };
-
-    const [compensation, gift] = await Promise.all([read('compensation'), read('gift')]);
-    const result = {
-        benefits: summarizeBenefits({compensation, gift}, now),
-        updatedAt: now
-    };
-    benefitCache.set(cacheKey, result);
-    return result;
 }
 
 /**
@@ -821,10 +683,6 @@ export async function queryAllBillingStatus() {
             available: rec.available ?? null,
             availablePackages: rec.availablePackages ?? null,
             soonestExpiry: rec.soonestExpiry ?? null,
-            // 21A：72 小时内会作废的积分包列表（旧快照无此字段时按空数组处理）
-            expiringPackages: Array.isArray(rec.expiringPackages) ? rec.expiringPackages : [],
-            // 21A：权益（新人礼包等）状态；仅国内个人站有，查询失败时为空数组
-            benefits: [],
             month: rec.month ?? null,
             monthLabel: rec.monthLabel ?? null,
             allTime: rec.allTime ?? null,
@@ -845,7 +703,6 @@ export async function queryAllBillingStatus() {
             entry.available = summary.available;
             entry.availablePackages = summary.availablePackages;
             entry.soonestExpiry = summary.soonestExpiry;
-            entry.expiringPackages = summary.expiringPackages || [];
             entry.month = summary.month;
             entry.monthLabel = summary.monthLabel;
             entry.allTime = summary.allTime;
@@ -871,15 +728,6 @@ export async function queryAllBillingStatus() {
                 // 忽略签到状态查询失败
             }
 
-            // 21A：权益状态（新人礼包/异常补偿）同样只有国内个人站有
-            if (domestic) {
-                try {
-                    const benefitResult = await queryCredentialBenefits(cred);
-                    entry.benefits = benefitResult.benefits;
-                } catch {
-                    // 权益查询失败不影响积分展示
-                }
-            }
         }
 
         results.push(entry);

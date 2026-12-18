@@ -284,7 +284,6 @@ async function printBalance() {
         const totals = {available: 0, used: 0, capacity: 0};
         let failed = 0;
         let soonest = null;
-        const expiringAll = [];
         for (const cred of list) {
             try {
                 const summary = await queryCredits(cred);
@@ -294,7 +293,6 @@ async function printBalance() {
                 if (summary.soonestExpiry && (!soonest || summary.soonestExpiry.daysLeft < soonest.daysLeft)) {
                     soonest = summary.soonestExpiry;
                 }
-                if (Array.isArray(summary.expiringPackages)) expiringAll.push(...summary.expiringPackages);
             } catch (error) {
                 failed++;
             }
@@ -316,17 +314,6 @@ async function printBalance() {
             const when = d >= 365 ? '长期有效' : `${Math.floor(d)} 天后`;
             const kind = soonest.cycleBased ? '（本月额度清零）' : '';
             console.log(`  最近作废: ${when}${kind}（那一包还剩 ${Number(soonest.remain || 0).toFixed(2)}）`);
-        }
-        // 21A 临期提醒：把 72 小时内会作废的积分包逐条列出，避免只看最早一个而漏掉后面几批
-        if (expiringAll.length > 0) {
-            const total = expiringAll.reduce((s, p) => s + Number(p.remain || 0), 0);
-            console.log(`  ⚠ 临期提醒: ${expiringAll.length} 个积分包将在 72 小时内作废，共 ${total.toFixed(2)} 积分，请尽快使用`);
-            for (const p of expiringAll) {
-                const hrs = Number(p.hoursLeft || 0);
-                const left = hrs < 1 ? '不到 1 小时' : hrs < 48 ? `${Math.ceil(hrs)} 小时` : `${Math.floor(hrs / 24)} 天`;
-                const suffix = p.cycleBased ? '（本月额度清零）' : '后作废';
-                console.log(`    - ${p.name || '积分包'}: 剩 ${Number(p.remain || 0).toFixed(2)} 积分，约 ${left}${suffix}`);
-            }
         }
     }
     console.log('=========================================\n');

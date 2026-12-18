@@ -115,10 +115,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .top-status-label { color: var(--text-3); font-size: 12.5px; }
 .top-status-value { font-weight: 650; color: #111113; font-variant-numeric: tabular-nums; }
 .top-status-value.is-zero { color: var(--danger-strong); }
-.top-expiry { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
-.top-status-item[hidden] { display: none; }
-.top-expiry.is-urgent { color: var(--danger-strong); font-weight: 600; }
-.top-expiry.is-urgent .top-status-value { color: var(--danger-strong); }
 .top-routing { cursor: pointer; }
 .switch { position: relative; display: inline-flex; width: 40px; height: 24px; flex: 0 0 auto; }
 .switch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; }
@@ -341,9 +337,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
 .realm-head span { font-size: 12.5px; color: var(--text-3); }
 .badge-realm { background: #eef2f8; color: #475569; font-size: 12px; padding: 2px 8px; border-radius: 10px; font-weight: 550; }
 .model-realm { padding: 16px 18px; border: 1px solid var(--border); border-radius: 12px; background: #f9fafc; margin-bottom: 14px; }
-.expiring-alert { margin-bottom: 14px; padding: 12px 14px; background: var(--danger-bg); border: 1px solid #fecaca; border-left: 4px solid var(--danger); border-radius: 10px; font-size: 13.5px; color: #991b1b; line-height: 1.75; }
-.expiring-alert strong { color: #b91c1c; }
-.expiring-line { font-size: 13px; color: #b91c1c; }
 .badge-expiry { display: inline-block; background: #eef2f8; color: #475569; font-size: 12px; padding: 2px 8px; border-radius: 10px; margin-left: 6px; font-weight: 550; white-space: nowrap; }
 .badge-expiry.warn { background: #ffedd5; color: #c2410c; }
 .badge-expiry.urgent { background: var(--danger-bg); color: #b91c1c; }
@@ -491,7 +484,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
     .credential-item > div:last-child { flex-wrap: wrap; }
     .card { padding: 22px 20px; border-radius: 16px; }
     .guide-step { padding: 16px; gap: 14px; }
-    .top-expiry { max-width: 100%; }
 }
 @media (max-width: 640px) {
     .topbar-title { display: none; }
@@ -547,7 +539,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         </span>
                         <span id="topRoutingLabel" class="top-status-value">-</span>
                     </label>
-                    <span id="topExpiryHint" class="top-status-item top-expiry" hidden></span>
                     <label class="top-status-item top-routing" id="creditsProtectionRow" for="intlCreditsProtectionToggle" title="国际站账号可用积分 ≤ 阈值（默认 5）时，暂停使用它的计费模型，避免把额度用光；免费模型照常可用，国内站不受影响。关闭后不再拦截。">
                         <span class="top-status-label">积分保护</span>
                         <span class="switch">
@@ -1647,19 +1638,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 }
             }
 
-            function updateExpiryHint(expiringCount, expiringTotal, benefitCount) {
-                const urgent = expiringCount > 0 || benefitCount > 0;
-                const parts = [];
-                if (expiringCount > 0) parts.push(expiringCount + ' 个积分包临期（共 ' + expiringTotal + ' 积分）');
-                if (benefitCount > 0) parts.push(benefitCount + ' 项权益待领取');
-                const hintEl = document.getElementById('topExpiryHint');
-                if (!hintEl) return;
-                // 没有临期时不占位，只在真的有待办提醒时显示
-                hintEl.hidden = !urgent;
-                hintEl.textContent = urgent ? parts.join(' · ') : '';
-                hintEl.classList.toggle('is-urgent', urgent);
-            }
-
             async function startAuth() {
                 const btn = document.getElementById('startAuthBtn');
                 const container = document.getElementById('authLinkContainer');
@@ -2578,7 +2556,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                             renderCnFlashQuota(lastCnModelSeries, currentMonth || getCurrentMonth());
                         }
                     }
-                    updateExpiryHint(0, 0, 0);
                     return;
                 }
 
@@ -2670,56 +2647,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     );
                 };
 
-                // 21A 临期提醒：把所有账号 72 小时内会作废的积分包汇总成一条横幅。
-                // 只列 soonestExpiry 会让用户以为只有第一批在倒计时，后面几批临期余额同样会被清零。
-                const expiringAll = [];
-                for (const a of known) {
-                    const list = Array.isArray(a.expiringPackages) ? a.expiringPackages : [];
-                    for (const p of list) {
-                        expiringAll.push({...p, account: a.email || a.userId || '未知账号'});
-                    }
-                }
-                expiringAll.sort((x, y) => x.at - y.at);
-                const expiringHtml = expiringAll.length
-                    ? '<div class="expiring-alert"><strong>临期提醒：</strong>有 ' + expiringAll.length +
-                      ' 个积分包将在 72 小时内作废，共 ' +
-                      fmt(expiringAll.reduce((s, p) => s + Number(p.remain || 0), 0)) + ' 积分，请尽快使用<ul style="margin:6px 0 0 18px;padding:0;">' +
-                      expiringAll.map((p) => {
-                          const hrs = Number(p.hoursLeft || 0);
-                          const when = hrs < 1
-                              ? '不到 1 小时'
-                              : hrs < 48
-                                  ? Math.ceil(hrs) + ' 小时'
-                                  : Math.floor(hrs / 24) + ' 天';
-                          return '<li>' + escapeHtml(p.account) + ' · ' + escapeHtml(p.name || '积分包') +
-                              '：剩 ' + fmt(p.remain) + ' 积分，约 ' + when +
-                              (p.cycleBased ? '后本周期清零' : '后作废') + '</li>';
-                      }).join('') +
-                      '</ul></div>'
-                    : '';
-
-                // 21A 权益临期提醒：3 天内到期且未领取的权益（新人礼包等）
-                const urgentBenefits = [];
-                for (const a of known) {
-                    const list = Array.isArray(a.benefits) ? a.benefits : [];
-                    for (const b of list) {
-                        if (b && b.state === 'claimable' && b.urgent) {
-                            urgentBenefits.push({...b, account: a.email || a.userId || '未知账号'});
-                        }
-                    }
-                }
-                urgentBenefits.sort((x, y) => (x.daysLeft ?? 0) - (y.daysLeft ?? 0));
-                const benefitHtml = urgentBenefits.length
-                    ? '<div class="expiring-alert"><strong>权益提醒：</strong>有 ' + urgentBenefits.length +
-                      ' 项权益将在 3 天内到期且尚未领取，请尽快前往领取<ul style="margin:6px 0 0 18px;padding:0;">' +
-                      urgentBenefits.map((b) => {
-                          const d = b.daysLeft == null ? '即将' : (b.daysLeft <= 0 ? '不到 1 天' : b.daysLeft + ' 天');
-                          return '<li>' + escapeHtml(b.account) + ' · ' + escapeHtml(b.title || b.kind) +
-                              '：可领 ' + fmt(b.creditNum) + ' 积分，约 ' + d + '后到期</li>';
-                      }).join('') +
-                      '</ul></div>'
-                    : '';
-
                 // 账号按站点紧跟各自的总览块：国内站的号（含猫猫旅行「执行一次」）
                 // 必须排在「国内站」下方，不能因为国际站总览在后就被挤到国际站下面。
                 const realmOf = (a) => (a.realm === 'intl' ? 'intl' : 'cn');
@@ -2770,7 +2697,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     `;
                 };
 
-                let listHtml = expiringHtml + benefitHtml;
+                let listHtml = '';
                 for (const realm of REALMS) {
                     const group = groups.get(realm.key) || [];
                     listHtml += realmOverview(realm);
@@ -2788,11 +2715,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         missing + ' 个账号查询失败，未计入</div>';
                 }
                 list.innerHTML = listHtml;
-                updateExpiryHint(
-                    expiringAll.length,
-                    expiringAll.reduce((s, p) => s + Number(p.remain || 0), 0),
-                    urgentBenefits.length
-                );
             }
 
             async function singleCheckin(userId) {

@@ -355,7 +355,7 @@ CODEBUDDY_ENTERPRISE_HOSTS=https://abc.copilot.qq.com,xyz.copilot.qq.com
 
 余额来源是 `.codebuddy/billing_state.json` 的快照；每次请求结束会按上游返回的实际消耗（`usage.credit`）扣本地账本。以下时机会向上游校准：本地快照超过 1 小时、余额进入观察区（阈值 < 余额 ≤ 上限，上限默认阈值 × 3，按 8~12 秒随机间隔校准）、面板刷新或签到之后。并发校准会合并成一次；查询失败时保守按不可用处理，10 秒后重试。没有快照或模型定价未知时不拦。
 
-积分保护默认开启。不想用的话，可以在面板顶部状态栏「可用凭证 / 自动路由 / 暂无临期提醒」那一排的「积分保护」开关关掉（配置存 `.codebuddy/billing_state.json` 的 `_config.intlCreditsProtection`，重启后保留）；把鼠标移到「积分保护」上能看到它的说明。关闭后不再拦截计费模型，也不再在请求前校准余额；国内站本来就不受影响。
+积分保护默认开启。不想用的话，可以在面板顶部状态栏「可用凭证 / 自动路由 / 积分保护」那一排的「积分保护」开关关掉（配置存 `.codebuddy/billing_state.json` 的 `_config.intlCreditsProtection`，重启后保留）；把鼠标移到「积分保护」上能看到它的说明。关闭后不再拦截计费模型，也不再在请求前校准余额；国内站本来就不受影响。
 
 > 阈值用 `CODEBUDDY_INTL_CREDIT_FLOOR` 调（默认 5）；观察区上限用 `CODEBUDDY_INTL_CREDIT_WATCH`（默认阈值 × 3）。阈值设 `0` 等于全局关闭保护，优先级高于面板开关。
 
