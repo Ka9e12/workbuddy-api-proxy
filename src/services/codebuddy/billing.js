@@ -809,7 +809,8 @@ export async function queryAllBillingStatus() {
         const supportsCheckin = domestic || intl;
         const entry = {
             userId,
-            email: cred.user_info?.preferred_username || cred.user_info?.email || userId,
+            // 展示名统一用完整邮箱；preferred_username 往往只是 abc123 这类短名，容易和登录名/凭证对不上
+            email: cred.user_info?.email || cred.user_info?.preferred_username || userId,
             // 站点标识：国内站与国际站的积分是两套独立的账，面板按它分组统计
             realm: intl ? 'intl' : 'cn',
             supportsCheckin,
