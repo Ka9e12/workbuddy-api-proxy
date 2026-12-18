@@ -2467,11 +2467,8 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 if (!expiry || expiry.daysLeft == null) return '—';
                 const d = Number(expiry.daysLeft);
                 if (d >= 365) return '长期有效';
-                // 与 expiryBadgeHtml 同样用 floor，两处必须一致，
-                // 否则同一个包主卡说 14 天、徽章说 13 天
-                return d <= 3
-                    ? Math.floor(d) + ' 天后（即将作废）'
-                    : Math.floor(d) + ' 天后';
+                // 主卡只说到期还有几天；是否紧急由颜色表达，具体时刻和清零规则放在下面一行
+                return Math.floor(d) + ' 天后';
             }
 
             /**
@@ -2587,8 +2584,8 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                             expiryTextHtml(soonest),
                             '#f59e0b',
                             soonest
-                                // 小卡片里也要说清这包来自哪个账号、叫什么，几个号混在一起才不看糊涂
-                                ? '<span class="metric-source">' + escapeHtml(soonestAccount) + ' · ' + escapeHtml(soonest.name || '积分包') + '</span>' +
+                                // 只标账号，包名太长了，小卡片里放不下也不是用户要看的重点
+                                ? '<span class="metric-source">' + escapeHtml(soonestAccount) + '</span>' +
                                   '<span class="metric-note">还剩 <span class="metric-emph">' + fmt(soonest.remain) + '</span> 分' +
                                   (soonest.at ? ' · ' + new Date(soonest.at).toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false}) + (soonest.cycleBased ? ' 清零' : ' 到期作废') : '') +
                                   '</span>'
