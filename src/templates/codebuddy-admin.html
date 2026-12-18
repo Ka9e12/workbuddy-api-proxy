@@ -116,6 +116,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .top-status-value { font-weight: 650; color: #111113; font-variant-numeric: tabular-nums; }
 .top-status-value.is-zero { color: var(--danger-strong); }
 .top-expiry { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+.top-status-item[hidden] { display: none; }
 .top-expiry.is-urgent { color: var(--danger-strong); font-weight: 600; }
 .top-expiry.is-urgent .top-status-value { color: var(--danger-strong); }
 .top-routing { cursor: pointer; }
@@ -546,7 +547,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         </span>
                         <span id="topRoutingLabel" class="top-status-value">-</span>
                     </label>
-                    <span id="topExpiryHint" class="top-status-item top-expiry" title="积分包与未领取权益的到期提醒">暂无临期提醒</span>
+                    <span id="topExpiryHint" class="top-status-item top-expiry" hidden></span>
                     <label class="top-status-item top-routing" id="creditsProtectionRow" for="intlCreditsProtectionToggle" title="国际站账号可用积分 ≤ 阈值（默认 5）时，暂停使用它的计费模型，避免把额度用光；免费模型照常可用，国内站不受影响。关闭后不再拦截。">
                         <span class="top-status-label">积分保护</span>
                         <span class="switch">
@@ -1651,12 +1652,12 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 const parts = [];
                 if (expiringCount > 0) parts.push(expiringCount + ' 个积分包临期（共 ' + expiringTotal + ' 积分）');
                 if (benefitCount > 0) parts.push(benefitCount + ' 项权益待领取');
-                const text = urgent ? parts.join(' · ') : '暂无临期提醒';
                 const hintEl = document.getElementById('topExpiryHint');
-                if (hintEl) {
-                    hintEl.textContent = text;
-                    hintEl.classList.toggle('is-urgent', urgent);
-                }
+                if (!hintEl) return;
+                // 没有临期时不占位，只在真的有待办提醒时显示
+                hintEl.hidden = !urgent;
+                hintEl.textContent = urgent ? parts.join(' · ') : '';
+                hintEl.classList.toggle('is-urgent', urgent);
             }
 
             async function startAuth() {
