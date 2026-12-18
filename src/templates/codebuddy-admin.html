@@ -3729,7 +3729,11 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         html += '<tr>' +
                             '<td><code>' + escapeHtml(r.model) + '</code></td>' +
                             '<td style="color:' + color + ';font-weight:600;">' + escapeHtml(r.label) + '</td>' +
-                            '<td style="color:#6b7280;">' + escapeHtml(r.detail || '') + '</td>' +
+                            '<td style="color:#52525b;line-height:1.55;">' + escapeHtml(r.detail || '') +
+                                (r.raw && r.raw !== r.detail
+                                    ? '<div style="margin-top:4px;font-size:12px;color:#71717a;overflow-wrap:anywhere;">上游原话：' + escapeHtml(r.raw) + '</div>'
+                                    : '') +
+                            '</td>' +
                             '<td>' + (r.elapsedMs ? (r.elapsedMs / 1000).toFixed(1) + 's' : '—') + '</td>' +
                             '</tr>';
                     }

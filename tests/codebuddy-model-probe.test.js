@@ -135,7 +135,7 @@ async function startProbeUpstream(behavior) {
             }
             // 错误：返回 JSON body 带 code
             res.writeHead(action.status, {'Content-Type': 'application/json'});
-            res.end(JSON.stringify({code: action.code, msg: 'nope'}));
+            res.end(JSON.stringify(action.body || {code: action.code, msg: action.message || 'nope'}));
         });
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -158,6 +158,88 @@ test('探测：可用模型返回 ok，并带上耗时与 credit', async () => {
         assert.equal(result.blameModel, false);
         assert.ok(result.elapsedMs >= 0);
         assert.equal(result.credit, 0.01);
+    } finally {
+        upstream.server.close();
+    }
+});
+
+test('HTTP 429 带 14018 业务码：识别为额度耗尽而不是限流', async () => {
+    const upstream = await startProbeUpstream(() => ({
+        kind: 'error',
+        status: 429,
+        body: {error: {data: {code: 14018, msg: 'Credits exhausted. Please visit the link below'}}}
+    }));
+    try {
+        const result = await probeOneModel(credentialFor(upstream.baseUrl), 'gpt-5.4', {
+            connectTimeoutMs: 3000,
+            idleTimeoutMs: 3000
+        });
+        assert.equal(result.status, PROBE_STATUS.BALANCE);
+        assert.equal(result.label, '额度不足');
+        assert.equal(result.code, 14018);
+        assert.equal(result.blameModel, false);
+        assert.match(result.detail, /积分|额度/);
+        assert.equal(result.raw, 'Credits exhausted. Please visit the link below');
+    } finally {
+        upstream.server.close();
+    }
+});
+
+test('HTTP 429 没业务码时按上游原话归类，并保留原话', async () => {
+    const quota = classifyProbeError(apiError(429, null, JSON.stringify({error: {data: {msg: 'Credits exhausted. Please recharge.'}}})));
+    assert.equal(quota.status, PROBE_STATUS.BALANCE);
+    assert.match(quota.detail, /积分|额度/);
+    assert.equal(quota.raw, 'Credits exhausted. Please recharge.');
+
+    const rate = classifyProbeError(apiError(429, null, JSON.stringify({message: 'Too many requests, slow down'})));
+    assert.equal(rate.status, PROBE_STATUS.ACCOUNT_LIMITED);
+    assert.match(rate.detail, /频繁/);
+    assert.equal(rate.raw, 'Too many requests, slow down');
+
+    const zh = classifyProbeError(apiError(429, null, '请求过于频繁，请稍后再试'));
+    assert.equal(zh.status, PROBE_STATUS.ACCOUNT_LIMITED);
+    assert.equal(zh.raw, '请求过于频繁，请稍后再试');
+});
+
+test('HTTP 429 上游没说原因时如实说明分不清，不硬说是账号被限流', () => {
+    const unknown = classifyProbeError(apiError(429));
+    assert.equal(unknown.status, PROBE_STATUS.ACCOUNT_LIMITED);
+    assert.match(unknown.detail, /未说明/);
+    assert.equal(unknown.raw, '');
+
+    const plain = classifyProbeError(apiError(429, null, 'CodeBuddy API error: 429 - {"msg":"请求被拒绝"}'));
+    assert.match(plain.detail, /未说明/);
+    assert.equal(plain.raw, '请求被拒绝');
+});
+
+test('上游原话从 error.body / error.message 里剥离 JSON 包装并截断', () => {
+    const err = apiError(400, 11128, 'CodeBuddy API error: 400 - {"error":{"data":{"code":11128,"msg":"unapproved channel"}}}');
+    const v = classifyProbeError(err);
+    assert.equal(v.status, PROBE_STATUS.WAF);
+    assert.equal(v.raw, 'unapproved channel');
+
+    const long = classifyProbeError(apiError(400, 11128, JSON.stringify({msg: 'x'.repeat(500)})));
+    assert.ok(long.raw.length <= 241, `raw 应被截断，实际 ${long.raw.length}`);
+    assert.ok(long.raw.endsWith('…'));
+
+    const plain = classifyProbeError(apiError(400, 11128, 'first message is not system prompt'));
+    assert.equal(plain.raw, 'first message is not system prompt');
+});
+
+test('探测：429 且无业务码时，结果里带上游原话', async () => {
+    const upstream = await startProbeUpstream(() => ({
+        kind: 'error',
+        status: 429,
+        body: {error: {data: {msg: 'You have exceeded your current quota'}}}
+    }));
+    try {
+        const result = await probeOneModel(credentialFor(upstream.baseUrl), 'glm-5.3', {
+            connectTimeoutMs: 3000,
+            idleTimeoutMs: 3000
+        });
+        assert.equal(result.status, PROBE_STATUS.BALANCE);
+        assert.equal(result.raw, 'You have exceeded your current quota');
+        assert.equal(result.blameModel, false);
     } finally {
         upstream.server.close();
     }
