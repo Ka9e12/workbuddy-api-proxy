@@ -1020,6 +1020,12 @@
                 return new Intl.NumberFormat('zh-CN').format(n);
             }
 
+            // 月预估卡片的已用 / 剩余统一按「万 tokens」展示，与进度条口径一致（已用 + 剩余 ≈ 上限）
+            function formatWanTokens(n) {
+                const wan = Math.max(0, Number(n) || 0) / 10000;
+                return (wan >= 100 ? wan.toFixed(0) : wan.toFixed(2)) + '万';
+            }
+
             function formatNumber(n) {
                 return new Intl.NumberFormat('zh-CN').format(n);
             }
@@ -1368,7 +1374,7 @@
                         '<div class="quota-track"><div class="quota-fill" style="width:' + pct + '%;background:' + color + ';"></div></div>' +
                         '<div class="flash-quota-meta"><span>' + metaLeft + '</span><span>' +
                         (hasEstimate
-                            ? '本月预估上限约 ' + formatStat(limitTokens) + ' tokens（本地估算）'
+                            ? '本月预估已用 ' + formatWanTokens(sgTokens) + ' tokens · 剩余可用 ' + formatWanTokens(limitTokens - sgTokens) + ' tokens（本地估算）'
                             : '等待首次使用（本地估算）') +
                         '</span></div>' +
                         (sgTokens > 0
@@ -1430,7 +1436,7 @@
                     '<div class="quota-track"><div class="quota-fill" style="width:' + pct + '%;background:' + color + ';"></div></div>' +
                     '<div class="flash-quota-meta"><span>' + metaLeft + '</span><span>' +
                     (hasEstimate
-                        ? '本月预估上限约 ' + formatStat(limitTokens) + ' tokens（本地估算）'
+                        ? '本月预估已用 ' + formatWanTokens(tokens) + ' tokens · 剩余可用 ' + formatWanTokens(limitTokens - tokens) + ' tokens（本地估算）'
                         : '等待首次使用（本地估算）') +
                     '</span></div>' +
                     (tokens > 0
