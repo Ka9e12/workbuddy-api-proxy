@@ -284,6 +284,14 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
 }
 .priority-rank.top { background: #667eea; color: #fff; }
 
+/* 积分与签到工具栏：标题+操作一行，自动签到开关单独一行，与下方站点列表拉开间距 */
+.billing-toolbar { margin-bottom: 22px; }
+.billing-toolbar-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+.billing-toolbar-head h2 { margin-bottom: 0; }
+.billing-toolbar-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.billing-auto-checkin { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.billing-auto-checkin input { margin: 0; }
+
 /* 额度与指标 */
 .quota-bar { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .quota-track { flex: 1; height: 6px; background: #e4e7ee; border-radius: 999px; overflow: hidden; min-width: 80px; }
@@ -1289,15 +1297,17 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 </div>
             </div>
             <div class="card">
-                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-                        <h2>积分与签到</h2>
-                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                            <label style="font-size:13px;color:var(--text-2);display:flex;align-items:center;gap:4px;" title="默认开启：每次启动项目时自动签到并执行成长日常。取消勾选可关闭。">
-                                <input type="checkbox" id="startupCheckinToggle" onchange="toggleStartupCheckin()" style="margin:0;"> 启动时自动签到与成长日常
-                            </label>
-                            <button class="btn btn-primary btn-small" onclick="refreshBilling()">刷新积分</button>
-                            <button class="btn btn-secondary btn-small" onclick="batchCheckin(this)">批量签到</button>
+                    <div class="billing-toolbar">
+                        <div class="billing-toolbar-head">
+                            <h2>积分与签到</h2>
+                            <div class="billing-toolbar-actions">
+                                <button class="btn btn-primary btn-small" onclick="refreshBilling()">刷新积分</button>
+                                <button class="btn btn-secondary btn-small" onclick="batchCheckin(this)">批量签到</button>
+                            </div>
                         </div>
+                        <label class="billing-auto-checkin" title="默认开启：每次启动项目时自动签到并执行成长日常。取消勾选可关闭。">
+                            <input type="checkbox" id="startupCheckinToggle" onchange="toggleStartupCheckin()"> 启动时自动签到与成长日常
+                        </label>
                     </div>
                     <div id="billingList">
                         <div class="empty-state"><p>暂无凭证，添加后可查询积分与签到</p></div>
