@@ -13,6 +13,7 @@ import {execFile} from 'child_process';
 import logger from '../utils/logger.js';
 import {credentialStore} from '../services/codebuddy/credential-store.js';
 import {queryAllBillingStatus, performCheckin, checkinAllDomestic, getStartupCheckinConfig, setStartupCheckinConfig, getScheduleState} from '../services/codebuddy/billing.js';
+import {isIntlCreditsProtectionEnabled, setIntlCreditsProtectionEnabled} from '../services/codebuddy/credits-guard.js';
 import {queryGrowthOverview, runGrowthDaily, getGrowthCredentials} from '../services/codebuddy/growth.js';
 import {getModelPricing, pickCredentialPerRealm, getModels, realmKeyOf} from '../services/codebuddy/api.js';
 import {probeAccountModels} from '../services/codebuddy/model-probe.js';
@@ -1410,7 +1411,11 @@ export async function routeCodebuddyFrontend(req, res) {
     if (pathname === '/codebuddyFE/billing/status' && method === 'GET') {
         try {
             const status = await queryAllBillingStatus();
-            return sendJson(res, 200, {accounts: status, startupCheckin: getStartupCheckinConfig()});
+            return sendJson(res, 200, {
+                accounts: status,
+                startupCheckin: getStartupCheckinConfig(),
+                creditsProtection: isIntlCreditsProtectionEnabled()
+            });
         } catch (err) {
             logger.error('查询积分状态失败:', err);
             return sendJson(res, 500, {error: err.message});
@@ -1486,6 +1491,22 @@ export async function routeCodebuddyFrontend(req, res) {
             });
         } catch (err) {
             logger.error('启动签到开关配置失败:', err);
+            return sendJson(res, 500, {error: err.message});
+        }
+    }
+
+    // 国际站积分保护开关（默认开启；存 billing_state._config，所有 worker 每次读盘即最新）
+    if (pathname === '/codebuddyFE/billing/credits-protection' && method === 'POST') {
+        try {
+            const data = await readJsonBody(req);
+            const enabled = data?.enabled === true;
+            setIntlCreditsProtectionEnabled(enabled);
+            return sendJson(res, 200, {
+                message: enabled ? '已启用积分保护' : '已关闭积分保护',
+                creditsProtection: enabled
+            });
+        } catch (err) {
+            logger.error('积分保护开关配置失败:', err);
             return sendJson(res, 500, {error: err.message});
         }
     }

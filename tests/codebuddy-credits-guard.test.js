@@ -28,7 +28,9 @@ const {
     calibrateForModel,
     noteCreditsUpdated,
     recordSpend,
-    ensurePricing
+    ensurePricing,
+    isIntlCreditsProtectionEnabled,
+    setIntlCreditsProtectionEnabled
 } = await import('../src/services/codebuddy/credits-guard.js');
 const {loadBillingState} = await import('../src/services/codebuddy/billing-state.js');
 
@@ -568,6 +570,99 @@ test('maybeCalibrate 成功确认余额恢复后解除 balance 冷却', async ()
             for (let i = 0; i < 20 && tm.isRateLimited(0); i++) await new Promise((r) => setTimeout(r, 10));
             assert.equal(tm.isRateLimited(0), false, '校准确认余额恢复后应解除 balance 冷却');
             assert.equal(loadBillingState()[cred.user_id].available, 75);
+        }
+    );
+});
+
+test('积分保护开关：默认开启，关闭后不拦截、不校准，重新开启恢复拦截，且持久化到 billing_state._config', async () => {
+    process.env.CODEBUDDY_INTL_CREDIT_FLOOR = '5';
+    delete process.env.CODEBUDDY_INTL_CREDIT_WATCH;
+    const cred = intlCred('http://127.0.0.1:1', 'u-switch');
+    const now = Date.now();
+    setState({[cred.user_id]: {available: 3, creditsUpdated: now}});
+
+    // 缺省（没有 _config）视为开启
+    assert.equal(isIntlCreditsProtectionEnabled(), true);
+    assert.equal(isCredentialBlocked(cred, 'glm-5.3'), true);
+
+    // 关闭：写盘持久化，低余额计费模型不再被拦
+    setIntlCreditsProtectionEnabled(false);
+    assert.equal(isIntlCreditsProtectionEnabled(), false);
+    assert.equal(loadBillingState()._config.intlCreditsProtection, false);
+    assert.equal(loadBillingState()[cred.user_id].available, 3, '只改 _config，不动账号余额快照');
+    assert.equal(isCredentialBlocked(cred, 'glm-5.3'), false);
+
+    // 关闭期间，校准入口全部短路：不发余额查询
+    await withServer(
+        async (req, res) => {
+            sendJson(res, billingBody(100));
+        },
+        async ({origin, requests}) => {
+            const c = intlCred(origin, 'u-switch-cal');
+            // 余额快照过期，正常情况下会触发校准
+            await maybeCalibrate(c);
+            await calibrateForRequest({entries: [{data: c}], model: 'glm-5.3'});
+            await calibrateForModel({data: c}, 'glm-5.3');
+            assert.equal(countBillingRequests(requests), 0, '关闭后不应向上游查询余额');
+        }
+    );
+
+    // 重新开启：持久化并恢复拦截
+    setIntlCreditsProtectionEnabled(true);
+    assert.equal(isIntlCreditsProtectionEnabled(), true);
+    assert.equal(loadBillingState()._config.intlCreditsProtection, true);
+    assert.equal(isCredentialBlocked(cred, 'glm-5.3'), true);
+
+    // 面板开关无法覆盖环境变量设 0：阈值 0 时始终不拦
+    setIntlCreditsProtectionEnabled(true);
+    process.env.CODEBUDDY_INTL_CREDIT_FLOOR = '0';
+    try {
+        assert.equal(isCredentialBlocked(cred, 'glm-5.3'), false);
+        await calibrateForModel({data: cred}, 'glm-5.3');
+    } finally {
+        process.env.CODEBUDDY_INTL_CREDIT_FLOOR = '5';
+    }
+});
+
+test('路由集成：关闭积分保护后低余额国际站计费模型放行，重新开启恢复 503', async () => {
+    await withServer(
+        async (req, res) => {
+            if (req.url === '/v2/chat/completions') {
+                sse(res);
+                return;
+            }
+            if (req.url === '/v2/billing/meter/get-user-resource') {
+                sendJson(res, billingBody(100));
+                return;
+            }
+            sendJson(res, {code: 404}, 404);
+        },
+        async ({origin, requests}) => {
+            const cred = intlCred(origin, 'u-route-switch');
+            loadCreds({'intl-switch.json': cred});
+            setState({[cred.user_id]: {available: 3, creditsUpdated: Date.now()}});
+            setIntlCreditsProtectionEnabled(false);
+            try {
+                const ok = await postRoute({
+                    model: 'glm-5.3',
+                    stream: false,
+                    messages: [{role: 'user', content: 'hi'}]
+                });
+                assert.equal(ok.statusCode, 200, ok.body.slice(0, 300));
+                assert.match(ok.body, /hello/);
+                assert.equal(countBillingRequests(requests), 0, '关闭后请求前不应再校准余额');
+
+                setIntlCreditsProtectionEnabled(true);
+                const blocked = await postRoute({
+                    model: 'glm-5.3',
+                    stream: false,
+                    messages: [{role: 'user', content: 'hi'}]
+                });
+                assert.equal(blocked.statusCode, 503, blocked.body.slice(0, 300));
+                assert.match(blocked.body, /积分保护/);
+            } finally {
+                setIntlCreditsProtectionEnabled(true);
+            }
         }
     );
 });

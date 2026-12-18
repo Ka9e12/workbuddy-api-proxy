@@ -355,7 +355,9 @@ CODEBUDDY_ENTERPRISE_HOSTS=https://abc.copilot.qq.com,xyz.copilot.qq.com
 
 余额来源是 `.codebuddy/billing_state.json` 的快照；每次请求结束会按上游返回的实际消耗（`usage.credit`）扣本地账本。以下时机会向上游校准：本地快照超过 1 小时、余额进入观察区（阈值 < 余额 ≤ 上限，上限默认阈值 × 3，按 8~12 秒随机间隔校准）、面板刷新或签到之后。并发校准会合并成一次；查询失败时保守按不可用处理，10 秒后重试。没有快照或模型定价未知时不拦。
 
-> 阈值用 `CODEBUDDY_INTL_CREDIT_FLOOR` 调（默认 5），设 `0` 关闭保护；观察区上限用 `CODEBUDDY_INTL_CREDIT_WATCH`（默认阈值 × 3）。
+积分保护默认开启。不想用的话，可以在面板「积分与用量 → 积分与签到」卡片里的「积分保护」开关关掉（配置存 `.codebuddy/billing_state.json` 的 `_config.intlCreditsProtection`，重启后保留）。关闭后不再拦截计费模型，也不再在请求前校准余额；国内站本来就不受影响。
+
+> 阈值用 `CODEBUDDY_INTL_CREDIT_FLOOR` 调（默认 5）；观察区上限用 `CODEBUDDY_INTL_CREDIT_WATCH`（默认阈值 × 3）。阈值设 `0` 等于全局关闭保护，优先级高于面板开关。
 
 ---
 
@@ -653,7 +655,7 @@ npm run schedule:disable  # 删掉
 | `CODEBUDDY_IDLE_TIMEOUT_MS` | `300000` | 流空闲多久算卡死，`0` 关闭 |
 | `CODEBUDDY_BREAKER_WINDOW_MS` | `600000` | 熔断的"连续"判定窗口 |
 | `CODEBUDDY_SOFT_WINDOW_MS` | `1800000` | 软冷却的"连续"判定窗口 |
-| `CODEBUDDY_INTL_CREDIT_FLOOR` | `5` | 国际站积分保护阈值，可用积分 ≤ 它时暂停计费模型；`0` 关闭 |
+| `CODEBUDDY_INTL_CREDIT_FLOOR` | `5` | 国际站积分保护阈值，可用积分 ≤ 它时暂停计费模型；`0` 全局关闭（优先于面板开关） |
 | `CODEBUDDY_INTL_CREDIT_WATCH` | 阈值 × 3 | 积分观察区上限，观察区内会按 8~12 秒校准余额 |
 | `NODE_TLS_REJECT_UNAUTHORIZED` | 未设置 | 设 `0` 跳过 TLS 校验，**仅调试用** |
 
@@ -718,7 +720,7 @@ npm run startup:disable
 
 **某个模型一直 400** — `6004` 或 `11102` 表示这个模型现在用不了。换模型，别重试。
 
-**计费模型返回 503「积分保护中」** — 国际站账号可用积分已降到阈值以下，网关暂停了计费模型。刷新积分，或者改用免费的 `deepseek-v4.1-flash`；确实需要计费模型就等积分到账。
+**计费模型返回 503「积分保护中」** — 国际站账号可用积分已降到阈值以下，网关暂停了计费模型。刷新积分，或者改用免费的 `deepseek-v4.1-flash`；确实需要计费模型就等积分到账。也可以在面板「积分与签到」卡片里关闭积分保护，关掉后不再拦截。
 
 **响应很久但没断** — 推理模型在慢慢吐 thinking token。只要 300 秒内有数据就不会被中断，嫌不够可以调大 `CODEBUDDY_IDLE_TIMEOUT_MS`。
 

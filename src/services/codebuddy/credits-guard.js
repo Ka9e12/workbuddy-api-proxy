@@ -4,7 +4,9 @@
  * 背景：国际站账号积分为 0 时，连免费的 v4.1-flash 也无法使用。
  * 规则：可用积分 ≤ 阈值时，该账号的计费模型（creditsValue>0，含 v4.1-flash-sg）不再被选中；
  * 免费模型（creditsValue===0，如 v4.1-flash）照常放行；全部国际站账号都进入保护时，计费模型请求
- * 返回错误（提示可改用免费模型），不自动降级；国内站不受影响。阈值设 0 可关闭保护。
+ * 返回错误（提示可改用免费模型），不自动降级；国内站不受影响。
+ * 保护可在面板「积分与签到」卡片里开关（默认开启，存 billing_state._config.intlCreditsProtection）；
+ * 环境变量阈值设 0 可全局关闭，优先级高于面板开关。
  *
  * 余额来源：.codebuddy/billing_state.json 的 available / creditsUpdated（面板刷新、签到、本模块校准都会更新）。
  * 每次请求结束按上游返回的实际消耗 usage.credit 即时扣减本地账本（见 recordDailyUsage 的扣减钩子）。
@@ -48,6 +50,30 @@ function floorOf() {
     return intEnv('CODEBUDDY_INTL_CREDIT_FLOOR', {default: 5, min: 0});
 }
 
+/**
+ * 面板开关是否开启（默认开启：配置缺省或未写该字段都视为开启，只有显式 false 才算关闭）
+ * @returns {boolean}
+ */
+export function isIntlCreditsProtectionEnabled() {
+    const state = loadBillingState();
+    return state._config?.intlCreditsProtection !== false;
+}
+
+/**
+ * 写入面板开关（持久化到 billing_state._config，重启后保留）
+ * @param {boolean} enabled
+ */
+export function setIntlCreditsProtectionEnabled(enabled) {
+    const state = loadBillingState();
+    state._config = {...state._config, intlCreditsProtection: enabled === true};
+    saveBillingState(state);
+}
+
+// 保护是否实际生效：面板开关开启且阈值 > 0
+function protectionActive() {
+    return isIntlCreditsProtectionEnabled() && floorOf() > 0;
+}
+
 function watchOf() {
     // 观察区上限默认取阈值的 3 倍：阈值调大时观察区跟着放大，避免观察区落在阈值以内形同虚设
     const floor = floorOf();
@@ -87,11 +113,14 @@ export function isCredentialBlocked(credential, model) {
     if (!credential || !isIntl(credential)) return false;
     // 仅明确计费的模型才受保护；免费模型与定价未知的模型一律放行
     if (model && isModelBillable('intl', model) !== true) return false;
+    // 面板开关关闭：完全不拦截（选号热路径，开关与余额快照共用同一次读盘）
+    const state = loadBillingState();
+    if (state._config?.intlCreditsProtection === false) return false;
     const userId = credential.user_id || 'unknown';
     const failedAt = lastFailureAt.get(userId);
     // 查询失败保守按不可用处理，直到下一次校准成功或面板刷新
     if (failedAt) return true;
-    const rec = loadBillingState()[userId];
+    const rec = state[userId];
     if (!rec || rec.available === null || rec.available === undefined) return false;
     const available = Number(rec.available);
     if (!Number.isFinite(available)) return false;
@@ -193,7 +222,7 @@ async function calibrateOnce(credential) {
  */
 export async function maybeCalibrate(credential) {
     if (!credential || !isIntl(credential)) return;
-    if (floorOf() <= 0) return;
+    if (!protectionActive()) return;
     const userId = credential.user_id || 'unknown';
     if (inFlight.has(userId)) return inFlight.get(userId);
     const rec = {...(loadBillingState()[userId] || {}), userId};
@@ -209,7 +238,7 @@ export async function maybeCalibrate(credential) {
  * @param {string[]|null} [opts.allowedFilenames]
  */
 export async function calibrateForRequest({entries = [], model, allowedFilenames = null} = {}) {
-    if (floorOf() <= 0) return;
+    if (!protectionActive()) return;
     const allowed = Array.isArray(allowedFilenames) ? new Set(allowedFilenames) : null;
     const intlCreds = [];
     for (const entry of entries) {
@@ -234,7 +263,7 @@ export async function calibrateForRequest({entries = [], model, allowedFilenames
  * @param {string} model
  */
 export async function calibrateForModel(entry, model) {
-    if (floorOf() <= 0) return;
+    if (!protectionActive()) return;
     const c = entry?.data || entry;
     if (!c || !c.bearer_token || !isIntl(c)) return;
     await ensurePricing(c);
