@@ -224,6 +224,34 @@ test('重置冷却与删除凭证后落盘同步：磁盘上的长时锁不会�
     });
 });
 
+test('clearBalanceCooldown：只清该账号的 balance 冷却，并落盘；不动软冷却/熔断/模型锁', async () => {
+    await withManager(3, async (tm, dir) => {
+        tm.markRateLimited(0, TenantTokenManager.untilNext4AM(), 'balance');
+        tm.markRateLimited(1, 60000, 'soft');
+        tm.markRateLimited(2, TenantTokenManager.untilNext4AM(), 'breaker');
+        tm.markModelCooldown(0, 'glm-5.1', 0, {resetAt: Date.now() + 3600000});
+
+        assert.equal(tm.clearBalanceCooldown('u0', {notify: false}), true);
+        assert.equal(tm.isRateLimited(0), false, 'balance 冷却已解除');
+        assert.equal(tm.isRateLimited(1), true, '其他账号的软冷却不受影响');
+        assert.equal(tm.getRateLimitInfo(1).reason, 'soft');
+        assert.equal(tm.isRateLimited(2), true, '熔断不受影响');
+        assert.equal(tm.getRateLimitInfo(2).reason, 'breaker');
+        assert.equal(tm.isModelCooled(0, 'glm-5.1'), true, '模型级锁不受影响');
+
+        // 已落盘：重建管理器后不会复活
+        const reloaded = new TenantTokenManager(dir);
+        assert.equal(reloaded.isRateLimited(0), false);
+        assert.equal(reloaded.isModelCooled(0, 'glm-5.1'), true);
+
+        // 没有 balance 冷却时返回 false，不误伤其他冷却
+        assert.equal(tm.clearBalanceCooldown('u1', {notify: false}), false);
+        assert.equal(tm.isRateLimited(1), true);
+        assert.equal(tm.clearBalanceCooldown('nobody', {notify: false}), false);
+        assert.equal(tm.clearBalanceCooldown('', {notify: false}), false);
+    });
+});
+
 test('损坏或过期的持久化冷却在加载时丢弃', async () => {
     await withManager(1, async (tm, dir) => {
         const state = {

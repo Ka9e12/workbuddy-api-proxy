@@ -1280,6 +1280,33 @@ class TenantTokenManager {
     }
 
     /**
+     * 积分恢复后解除账号级余额冷却（reason==='balance'）
+     * 仅清 balance，不动限速/熔断/模型级 quota 锁等其他冷却；有清除时落盘并广播给其他 worker
+     * @param {string} userId - 账号 user_id
+     * @param {Object} [options]
+     * @param {boolean} [options.notify=true] - 是否广播给集群其他 worker（接收侧传 false 防往返）
+     * @returns {boolean} 是否清掉了一条余额冷却
+     */
+    clearBalanceCooldown(userId, {notify = true} = {}) {
+        if (!userId) return false;
+        let cleared = false;
+        for (let i = 0; i < this.credentials.length; i++) {
+            const data = this.credentials[i]?.data;
+            if (!data || String(data.user_id) !== String(userId)) continue;
+            const rec = this.rateLimitedIndexes.get(i);
+            if (!rec || rec.reason !== 'balance') continue;
+            this.rateLimitedIndexes.delete(i);
+            cleared = true;
+        }
+        if (!cleared) return false;
+        // balance 冷却会落盘，解除后必须同步写盘，否则重启会复活
+        this.saveState();
+        if (notify) broadcast('codebuddy-balance-cooldown-cleared', {userId}).catch(() => {});
+        logger.info(`Credential balance cooldown cleared for user ${userId}`);
+        return true;
+    }
+
+    /**
      * 获取上次返回的凭证索引
      * @returns {number|null}
      */

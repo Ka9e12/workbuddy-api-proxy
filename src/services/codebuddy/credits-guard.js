@@ -167,6 +167,10 @@ async function calibrateOnce(credential) {
             saveBillingState(state, {touchedKeys: new Set([userId])});
             lastFailureAt.delete(userId);
             const available = Number(summary.available);
+            // 上游确认余额已回到阈值之上：解除此前的余额冷却，让账号重新参与调度
+            if (Number.isFinite(available) && available > floorOf()) {
+                clearBalanceCooldownFor(userId);
+            }
             if (Number.isFinite(available) && available > floorOf() && available <= watchOf()) {
                 nextCalibrateAt.set(userId, now + WATCH_INTERVAL_MIN_MS + Math.floor(Math.random() * WATCH_INTERVAL_JITTER_MS));
             } else {
@@ -247,6 +251,23 @@ export function noteCreditsUpdated(userId, summary) {
     if (!userId) return;
     lastFailureAt.delete(userId);
     nextCalibrateAt.delete(userId);
+    // 面板刷新 / 签到后余额已回到阈值之上：解除此前的余额冷却
+    const available = Number(summary?.available);
+    if (Number.isFinite(available) && available > floorOf()) {
+        clearBalanceCooldownFor(userId);
+    }
+}
+
+/**
+ * 通知 token manager 解除该账号的 balance 冷却（动态导入避免与 credential-store 的循环依赖）
+ * @param {string} userId
+ */
+function clearBalanceCooldownFor(userId) {
+    if (!userId) return;
+    // 动态 import 异步执行，但不阻塞余额写入；失败只记日志
+    import('./credential-store.js')
+        .then(({credentialStore}) => credentialStore.getTokenManager()?.clearBalanceCooldown?.(userId))
+        .catch((err) => logger.warn(`[CodeBuddy credits-guard] 解除余额冷却失败 user=${userId}: ${err.message}`));
 }
 
 /**

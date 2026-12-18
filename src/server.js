@@ -183,6 +183,10 @@ function handleBroadcastEvent(data) {
                 clearDisabled: data.clearDisabled === true
             });
             break;
+        case 'codebuddy-balance-cooldown-cleared':
+            // 接收侧只清本地余额冷却，不再 broadcast
+            credentialStore.getTokenManager().clearBalanceCooldown(data.userId, {notify: false});
+            break;
 
         // Stats
         case 'stats-flush':

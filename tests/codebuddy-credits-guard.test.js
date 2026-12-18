@@ -531,6 +531,47 @@ test('路由集成：国际站低余额拦计费模型 503，免费模型放行 
     );
 });
 
+test('余额恢复后解除 balance 冷却：noteCreditsUpdated 高于阈值才解除，不误伤其他冷却', async () => {
+    const cred = intlCred('http://127.0.0.1:1', 'u-balance-refresh');
+    const tm = loadCreds({'intl-balance.json': cred});
+    tm.rateLimitedIndexes.set(0, {expiry: Date.now() + 3600000, reason: 'balance'});
+    assert.equal(tm.isRateLimited(0), true);
+
+    // 余额仍 <= 阈值：不解除
+    setState({[cred.user_id]: {available: 3, creditsUpdated: Date.now()}});
+    noteCreditsUpdated(cred.user_id, {available: 3});
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(tm.isRateLimited(0), true, '余额未回到阈值之上时不应解除冷却');
+
+    // 面板刷新后余额回到阈值之上：解除 balance 冷却
+    setState({[cred.user_id]: {available: 75, creditsUpdated: Date.now()}});
+    noteCreditsUpdated(cred.user_id, {available: 75});
+    for (let i = 0; i < 20 && tm.isRateLimited(0); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(tm.isRateLimited(0), false, '余额恢复到阈值之上后应解除 balance 冷却');
+});
+
+test('maybeCalibrate 成功确认余额恢复后解除 balance 冷却', async () => {
+    await withServer(
+        async (req, res) => {
+            if (req.url === '/v2/billing/meter/get-user-resource') {
+                sendJson(res, billingBody(75));
+                return;
+            }
+            sendJson(res, {code: 404}, 404);
+        },
+        async ({origin}) => {
+            const cred = intlCred(origin, 'u-balance-cal');
+            const tm = loadCreds({'intl-balance-cal.json': cred});
+            tm.rateLimitedIndexes.set(0, {expiry: Date.now() + 3600000, reason: 'balance'});
+            setState({[cred.user_id]: {available: 100, creditsUpdated: Date.now() - 3600001}});
+            await maybeCalibrate(cred);
+            for (let i = 0; i < 20 && tm.isRateLimited(0); i++) await new Promise((r) => setTimeout(r, 10));
+            assert.equal(tm.isRateLimited(0), false, '校准确认余额恢复后应解除 balance 冷却');
+            assert.equal(loadBillingState()[cred.user_id].available, 75);
+        }
+    );
+});
+
 test('路由集成：国内站余额为 0 不受积分保护影响', async () => {
     await withServer(
         async (req, res) => {
