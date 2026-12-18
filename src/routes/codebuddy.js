@@ -39,6 +39,7 @@ import {isAggregateModelName, getAggregateCandidates, isAggregateEnabled, getAgg
 import {pickScopedModelTargets, mergeModelResults, mapCodebuddyModelName} from '../services/codebuddy/model-scope.js';
 import {modelPermissionStore, isUnavailableKind} from '../services/codebuddy/model-permissions.js';
 import {credentialStore} from '../services/codebuddy/credential-store.js';
+import {calibrateForRequest, calibrateForModel, isCredentialBlocked} from '../services/codebuddy/credits-guard.js';
 import {parseUsageQuota} from '../services/codebuddy/quota-window.js';
 import {BLOCKED_DOMAINS, getCodebuddyBaseUrl} from '../services/codebuddy/config.js';
 import {handleWSConnection} from '../services/ws/ws-server.js';
@@ -298,6 +299,31 @@ function scopeOf(req) {
     return req?._gatewayKey?.allowedCredentialFiles ?? null;
 }
 
+// 国际站积分保护拦截时的错误提示（不自动降级，仅提示可改用免费模型）
+const INTL_CREDITS_PROTECTED_MESSAGE = '国际站账号积分保护中（可用积分 ≤ 阈值），已暂停使用计费模型；可改用免费的 deepseek-v4.1-flash，或刷新积分后再试';
+
+/**
+ * 作用域内是否存在因积分保护被拦下的凭证（用于给出更明确的错误提示）
+ * @param {Object} req
+ * @param {string} [model]
+ * @returns {boolean}
+ */
+function hasBlockedCredential(req, model) {
+    try {
+        const tm = credentialStore.getTokenManager();
+        const allowed = scopeOf(req);
+        const allowedSet = allowed === null || allowed === undefined ? null : new Set(allowed.map(String));
+        for (const entry of tm.credentials) {
+            const filename = String(entry.filePath || '').split(/[\\/]/).pop();
+            if (allowedSet !== null && !allowedSet.has(filename)) continue;
+            if (isCredentialBlocked(entry.data, model)) return true;
+        }
+    } catch {
+        /* ignore */
+    }
+    return false;
+}
+
 /**
  * 获取凭证，若无可用凭证则返回错误
  * 网关层已统一完成客户端 API Key 鉴权
@@ -314,6 +340,9 @@ function getCredentialOrFail(opts = {}) {
         allowedFilenames: scopeOf(req)
     });
     if (!credential) {
+        if (hasBlockedCredential(req, rest.model)) {
+            return {error: {status: 503, message: INTL_CREDITS_PROTECTED_MESSAGE}};
+        }
         return {error: {status: 503, message: 'No available credentials'}};
     }
     return {credential};
@@ -338,6 +367,7 @@ function countUsableCredentials(req, model) {
         if (tm.isRateLimited(i)) continue;
         if (model && tm.isModelCooled(i, model)) continue;
         if (tm.isTokenExpired(entry.data)) continue;
+        if (isCredentialBlocked(entry.data, model)) continue;
         count++;
     }
     return count;
@@ -368,6 +398,7 @@ function hasOtherSiteCredential(req, model, excludeIndexes = [], failedSite = ''
         if (tm.isRateLimited(i)) continue;
         if (model && tm.isModelCooled(i, model)) continue;
         if (tm.isTokenExpired(entry.data)) continue;
+        if (isCredentialBlocked(entry.data, model)) continue;
         if (tm._siteOf(i) === failedSite) continue;
         return true;
     }
@@ -400,6 +431,7 @@ function resolveAggregateCandidate(req, candidate) {
     if (tm.isRateLimited(index)) return null;
     if (tm.isModelCooled(index, model)) return null;
     if (tm.isTokenExpired(entry.data)) return null;
+    if (isCredentialBlocked(entry.data, model)) return null;
     const verdict = modelPermissionStore.isBlocked(account, model);
     if (verdict.blocked && isUnavailableKind(verdict.kind)) return null;
     return {index, credential: entry.data, account, model};
@@ -422,6 +454,17 @@ async function requestAggregateChain({req, candidates, send, onFailure, retryDel
     const tried = new Set();
 
     for (const candidate of candidates) {
+        // 国际站积分保护：先用该候选账号做一次余额校准（观察区/过期才真正查询）
+        try {
+            const tm = credentialStore.getTokenManager();
+            const account = String(candidate?.account || '').split(/[\\/]/).pop();
+            const entry = tm.credentials.find((c) => String(c.filePath || '').split(/[\\/]/).pop() === account);
+            if (entry && candidate?.model) {
+                await calibrateForModel(entry, candidate.model);
+            }
+        } catch {
+            /* 校准失败不阻塞主流程，由 isCredentialBlocked 的失败标记兜底 */
+        }
         const resolved = resolveAggregateCandidate(req, candidate);
         if (!resolved) continue;
         const key = `${resolved.account}\u0000${resolved.model}`;
@@ -457,8 +500,19 @@ async function requestAggregateChain({req, candidates, send, onFailure, retryDel
     }
 
     if (lastError) throw lastError;
+    const blocked = candidates.some((c) => {
+        try {
+            const tm = credentialStore.getTokenManager();
+            const account = String(c?.account || '').split(/[\\/]/).pop();
+            const entry = tm.credentials.find((e) => String(e.filePath || '').split(/[\\/]/).pop() === account);
+            return entry && isCredentialBlocked(entry.data, c?.model);
+        } catch {
+            return false;
+        }
+    });
     throw Object.assign(new Error('No available aggregate candidates'), {
         status: 503,
+        ...(blocked ? {message: INTL_CREDITS_PROTECTED_MESSAGE} : {}),
         credential: lastCredential,
         meta: lastMeta
     });
@@ -497,6 +551,17 @@ async function requestWithFailover({req, model, send, onFailure}) {
             onFailure,
             retryDelayMs
         });
+    }
+
+    // 国际站积分保护：请求前先按作用域对国际站账号做定价准备与余额校准
+    try {
+        await calibrateForRequest({
+            entries: credentialStore.getTokenManager().credentials,
+            model,
+            allowedFilenames: scopeOf(req)
+        });
+    } catch (err) {
+        logger.warn(`[CodeBuddy] 积分保护校准失败: ${err.message}`);
     }
 
     const maxAttempts = resolveMaxAttempts(countUsableCredentials(req, model), configuredMaxAttempts);

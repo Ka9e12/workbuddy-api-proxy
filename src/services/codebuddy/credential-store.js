@@ -12,6 +12,7 @@ import logger from '../../utils/logger.js';
 import {CODEBUDDY_CREDS_DIR} from './config.js';
 import {TenantTokenManager} from './tenant-token-manager.js';
 import {broadcast} from '../../utils/cluster-broadcaster.js';
+import {recordSpend} from './credits-guard.js';
 
 const USAGE_FILE = 'usage.json';
 const DAILY_USAGE_FILE = 'daily_usage.json';
@@ -353,6 +354,20 @@ class CredentialStore {
         // （口径：输入 + 输出；输入里的缓存命中部分已含在 input_tokens 中，不再重复加）
         if (realmKey === 'intl' && modelKey === FLASH_WINDOW_MODEL) {
             this._recordFlashWindow(now.getTime(), inTokens + outTokens, accountKey);
+        }
+
+        // 国际站积分保护：按上游返回的实际消耗即时扣减本地余额账本
+        if (realmKey === 'intl' && creditValue > 0) {
+            try {
+                const entry = this.tokenManager?.credentials?.find((e) => {
+                    const fp = e?.filePath || '';
+                    return String(fp).split(/[\\/]/).pop() === accountKey;
+                });
+                const userId = entry?.data?.user_id;
+                if (userId) recordSpend(userId, creditValue);
+            } catch (err) {
+                logger.warn(`[CodeBuddy credits-guard] 扣减本地积分失败: ${err.message}`);
+            }
         }
 
         this._dailyDirtyCount++;

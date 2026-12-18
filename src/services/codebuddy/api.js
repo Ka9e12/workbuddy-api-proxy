@@ -110,7 +110,7 @@ function parseUpstreamError(errorBody) {
  * - 渠道排队（code 6021）映射为 503：上游容量问题，客户端退避重试有效
  * - WAF 拦截（code 11128）映射为 503：短时高频触发的封禁，稍等重试
  * - 429 保持原样（限流）
- * - 其余上游错误映射为 502；网络错误 502；其他 500
+ * - 其余上游错误映射为 502；网络错误 502；网关自身带 status 的本地错误（如积分保护 503）原样透传；其他 500
  * @param {Error} err
  * @returns {number}
  */
@@ -124,7 +124,10 @@ export function upstreamErrorStatus(err) {
         if (err.status === 429) return 429;
         return 502;
     }
-    return isNetworkError(err) ? 502 : 500;
+    if (isNetworkError(err)) return 502;
+    // 路由层本地抛出的错误自带 status（如积分保护的 503）：透传，否则客户端会误以为是服务端崩溃
+    if (Number.isInteger(err?.status) && err.status >= 400 && err.status < 600) return err.status;
+    return 500;
 }
 
 /**
@@ -542,6 +545,16 @@ async function fetchUpstreamModels(credential) {
 const MODEL_PRICING_CACHE = new Map();
 
 /**
+ * 读取某站点最近一次成功拉取的模型定价（供积分保护做同步计费判定）
+ * @param {'cn'|'intl'} realm
+ * @returns {Array|null}
+ */
+export function getCachedModelPricing(realm) {
+    const cached = MODEL_PRICING_CACHE.get(realm);
+    return cached ? cached.map((m) => ({...m})) : null;
+}
+
+/**
  * 判断凭证属于哪个站点（用于模型缓存分键）
  * @param {Object} credential
  * @returns {'cn'|'intl'}
@@ -635,7 +648,7 @@ export async function getModelPricing(credential = null) {
 /**
  * 解析 "x0.51 credits" 形式的倍率字符串为数值；无法解析时返回 null
  */
-function parseCreditsValue(credits) {
+export function parseCreditsValue(credits) {
     if (!credits) return null;
     const match = String(credits).match(/x\s*([0-9]+(?:\.[0-9]+)?)/i);
     return match ? parseFloat(match[1]) : null;

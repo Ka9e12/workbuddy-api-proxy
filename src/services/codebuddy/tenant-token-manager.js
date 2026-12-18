@@ -12,6 +12,7 @@ import {intEnv} from '../../utils/env.js';
 import {DEFAULT_BASE_URL, getCodebuddyBaseUrl, BLOCKED_DOMAINS} from './config.js';
 import {broadcast} from '../../utils/cluster-broadcaster.js';
 import {writeJsonAtomic, readJsonWithFallback} from '../../utils/atomic-store.js';
+import {isCredentialBlocked} from './credits-guard.js';
 
 class TenantTokenManager {
     /**
@@ -576,6 +577,8 @@ class TenantTokenManager {
                 if (this.isRateLimited(i)) continue;
                 // 模型级冷却：仅当请求指定模型且该模型对被冷却时跳过
                 if (model && this.isModelCooled(i, model)) continue;
+                // 国际站积分保护：余额 ≤ 阈值时跳过该账号的计费模型
+                if (isCredentialBlocked(this.credentials[i].data, model)) continue;
                 if (!this.isTokenExpired(this.credentials[i].data)) {
                     out.push({index: i, credential: this.credentials[i]});
                 }
@@ -679,6 +682,7 @@ class TenantTokenManager {
             if (this.disabledIndexes.includes(i)) continue;
             if (this.isTokenExpired(this.credentials[i].data)) continue;
             if (model && this.isModelCooled(i, model)) continue;
+            if (isCredentialBlocked(this.credentials[i].data, model)) continue;
             const rec = this.rateLimitedIndexes.get(i);
             const expiry = rec ? rec.expiry : 0;
             if (expiry < bestExpiry) {
