@@ -94,10 +94,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .nav-icon { flex: 0 0 auto; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; color: var(--nav-color, var(--text-3)); }
 .nav-icon svg { width: 18px; height: 18px; display: block; }
 .nav-item[data-nav="credentials"] { --nav-color: #5b6cf0; }
-.nav-item[data-nav="routing"] { --nav-color: #8b5cf6; }
-.nav-item[data-nav="billing"] { --nav-color: #f59e0b; }
-.nav-item[data-nav="apikeys"] { --nav-color: #10b981; }
 .nav-item[data-nav="usage"] { --nav-color: #0ea5e9; }
+.nav-item[data-nav="apikeys"] { --nav-color: #10b981; }
 .nav-item[data-nav="guide"] { --nav-color: #667eea; }
 .sidebar-footer { margin-top: auto; padding: 14px 8px 0; font-size: 12px; color: var(--text-3); line-height: 1.6; border-top: 1px solid var(--border); }
 
@@ -158,18 +156,18 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
 .header-right { display: flex; align-items: center; gap: 8px; }
 
-/* 分区标题区：黑色醒目标题 + 彩色图标点缀 */
-.page-intro { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; flex-wrap: wrap; }
+/* 分区标题区：紧凑一行，标题与说明同行，彩色图标点缀 */
+.page-intro { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
 .section-mark {
-    flex: 0 0 auto; width: 40px; height: 40px; border-radius: 12px;
+    flex: 0 0 auto; width: 34px; height: 34px; border-radius: 10px;
     display: inline-flex; align-items: center; justify-content: center;
     background: var(--tint-soft); color: var(--tint);
     border: 1px solid var(--tint-border);
 }
-.section-mark svg { width: 21px; height: 21px; display: block; }
-.page-intro > div { min-width: 0; }
-.page-intro h1 { font-size: 26px; font-weight: 750; letter-spacing: -0.022em; line-height: 1.25; color: #111113; }
-.page-intro p { font-size: 14px; color: var(--text-2); margin-top: 4px; }
+.section-mark svg { width: 18px; height: 18px; display: block; }
+.page-intro > div { min-width: 0; display: flex; align-items: baseline; gap: 4px 14px; flex-wrap: wrap; }
+.page-intro h1 { font-size: 22px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.3; color: #111113; }
+.page-intro p { font-size: 14px; color: var(--text-2); }
 .page-intro-meta { font-size: 12.5px; color: var(--text-3); }
 
 /* 卡片 */
@@ -189,7 +187,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
 .card > h2 { margin-bottom: 18px; }
 .card h2 code { font-family: var(--font-mono); font-size: 0.84em; background: #f1f2f5; color: #3a3c42; padding: 2px 7px; border-radius: 6px; font-weight: 550; }
 .card p code { font-family: var(--font-mono); font-size: 0.88em; background: #f1f2f5; color: #26272b; padding: 2px 6px; border-radius: 6px; }
-.card-desc { font-size: 14px; color: var(--text-2); line-height: 1.75; margin-bottom: 20px; }
+.card-desc { font-size: 14px; color: var(--text-2); line-height: 1.75; margin-bottom: 16px; }
 .card-desc code { font-family: var(--font-mono); font-size: 13px; background: #f1f2f5; color: #26272b; padding: 2px 6px; border-radius: 6px; }
 .card-desc-inline { font-size: 13px; color: var(--text-3); font-weight: 400; }
 
@@ -470,11 +468,9 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
             </div>
             <nav aria-label="功能分区">
                 <ul class="nav-list">
-                    <li><button type="button" class="nav-item is-active" data-nav="credentials" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2.5"/><path d="M14 10h4M14 14h3"/></svg></span>凭证池</button></li>
-                    <li><button type="button" class="nav-item" data-nav="routing"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h9a3 3 0 0 1 3 3v6"/><path d="M13 12l3 3 3-3"/><path d="M4 18h6"/></svg></span>自动路由</button></li>
-                    <li><button type="button" class="nav-item" data-nav="billing"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M15 9.5c-.6-.9-1.7-1.5-3-1.5-1.7 0-3 .9-3 2s1.2 1.6 3 2c1.8.4 3 .9 3 2s-1.3 2-3 2c-1.3 0-2.4-.6-3-1.5"/></svg></span>积分签到</button></li>
+                    <li><button aria-current="page" type="button" class="nav-item is-active" data-nav="credentials"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2.5"/><path d="M14 10h4M14 14h3"/></svg></span>凭证池</button></li>
+                    <li><button type="button" class="nav-item" data-nav="usage"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M15 9.5c-.6-.9-1.7-1.5-3-1.5-1.7 0-3 .9-3 2s1.2 1.6 3 2c1.8.4 3 .9 3 2s-1.3 2-3 2c-1.3 0-2.4-.6-3-1.5"/></svg></span>用量与积分</button></li>
                     <li><button type="button" class="nav-item" data-nav="apikeys"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4M15 5l3 3M18 2l3 3"/></svg></span>API Keys</button></li>
-                    <li><button type="button" class="nav-item" data-nav="usage"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>用量统计</button></li>
                     <li><button type="button" class="nav-item" data-nav="guide"><span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>接入指南</button></li>
                 </ul>
             </nav>
@@ -1203,7 +1199,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 <span class="section-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2.5"/><path d="M14 10h4M14 14h3"/></svg></span>
                 <div>
                     <h1>凭证池</h1>
-                    <p>添加账号、调整调度优先级，并管理禁用、冷却与模型测试。</p>
+                    <p>管理上游账号、调度优先级与禁用/冷却状态；需要时在下方开启 auto-route，按顺序自动切换候选模型。</p>
                 </div>
             </div>
             <div class="card">
@@ -1250,15 +1246,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     </div>
                 </div>
 
-        </section>
-        <section data-section="routing" style="--tint: #8b5cf6; --tint-soft: #f3f0ff; --tint-border: #e4dcff;">
-            <div class="page-intro">
-                <span class="section-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9a3 3 0 0 1 3 3v6"/><path d="M13 12l3 3 3-3"/><path d="M4 18h6"/></svg></span>
-                <div>
-                    <h1>自动路由</h1>
-                    <p>开启 auto-route 后，请求会按下方顺序逐个尝试候选账号与模型。</p>
-                </div>
-            </div>
             <div class="card">
                     <h2>自动路由</h2>
                     <p style="font-size:13px;color:var(--text-2);margin:-6px 0 12px;">
@@ -1293,12 +1280,30 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 </div>
 
         </section>
-        <section data-section="billing" style="--tint: #d97706; --tint-soft: #fff7ed; --tint-border: #fde6c8;">
+        <section data-section="apikeys" style="--tint: #059669; --tint-soft: #ecfdf5; --tint-border: #c7f0de;">
             <div class="page-intro">
-                <span class="section-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M15 9.5c-.6-.9-1.7-1.5-3-1.5-1.7 0-3 .9-3 2s1.2 1.6 3 2c1.8.4 3 .9 3 2s-1.3 2-3 2c-1.3 0-2.4-.6-3-1.5"/></svg></span>
+                <span class="section-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4M15 5l3 3M18 2l3 3"/></svg></span>
                 <div>
-                    <h1>积分签到</h1>
-                    <p>查看各站积分、签到状态与临期提醒。</p>
+                    <h1>API Keys</h1>
+                    <p>按 Key 限定可用的账号范围。</p>
+                </div>
+            </div>
+            <div class="card">
+                    <h2>
+                        API Keys
+            <span style="font-size:12px;color:var(--text-3);font-weight:400;">按 Key 限定可用账号</span>
+                        <button class="btn btn-primary btn-small" style="margin-left:auto;" onclick="createApiKey()">+ 新建 Key</button>
+                    </h2>
+                    <div id="apiKeysList"><div class="empty-state"><p>加载中…</p></div></div>
+                </div>
+
+        </section>
+        <section data-section="usage" style="--tint: #0ea5e9; --tint-soft: #eff9ff; --tint-border: #cfeaff;">
+            <div class="page-intro">
+                <span class="section-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>
+                <div>
+                    <h1>用量与积分</h1>
+                    <p>看积分余额与签到，也看每月 Token 消耗：本月预估已用、剩余可用都在同一页。</p>
                 </div>
             </div>
             <div class="card">
@@ -1318,33 +1323,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     <div id="scheduleStatus" style="margin-top:10px;font-size:13px;color:var(--text-2);"></div>
                 </div>
 
-        </section>
-        <section data-section="apikeys" style="--tint: #059669; --tint-soft: #ecfdf5; --tint-border: #c7f0de;">
-            <div class="page-intro">
-                <span class="section-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4M15 5l3 3M18 2l3 3"/></svg></span>
-                <div>
-                    <h1>API Keys</h1>
-                    <p>按 Key 限定可用的账号范围。</p>
-                </div>
-            </div>
-            <div class="card">
-                    <h2>
-                        API Keys
-            <span style="font-size:12px;color:var(--text-3);font-weight:400;">按 Key 限定可用账号</span>
-                        <button class="btn btn-primary btn-small" style="margin-left:auto;" onclick="createApiKey()">+ 新建 Key</button>
-                    </h2>
-                    <div id="apiKeysList"><div class="empty-state"><p>加载中…</p></div></div>
-                </div>
-
-        </section>
-        <section data-section="usage" style="--tint: #0284c7; --tint-soft: #eff9ff; --tint-border: #cfeaff;">
-            <div class="page-intro">
-                <span class="section-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>
-                <div>
-                    <h1>用量统计</h1>
-                    <p>按站点与月份查看 Token 消耗、缓存命中与积分余额。</p>
-                </div>
-            </div>
             <div class="card">
                     <div class="usage-card-header">
                         <h2>使用统计</h2>
@@ -1464,8 +1442,10 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 document.getElementById('baseUrlSelect').addEventListener('change', resetAuthUI);
                 updateGuideConfig();
                 const initialSection = (window.location.hash || '').replace(/^#/, '');
+                const legacyInitialMap = { routing: 'credentials', billing: 'usage' };
                 if (initialSection) {
-                    activateSection(initialSection, { scroll: true, updateHash: false });
+                    const mappedInitial = legacyInitialMap[initialSection] || initialSection;
+                    activateSection(mappedInitial, { scroll: true, updateHash: false });
                 } else {
                     activateSection('credentials', { scroll: false, updateHash: false });
                 }
@@ -1480,7 +1460,9 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 const opts = options || {};
                 const sections = document.querySelectorAll('section[data-section]');
                 if (!sections.length) return;
-                let target = name;
+                // 旧链接兼容：自动路由已并入凭证池，积分签到已并入用量与积分
+                const legacyHashMap = { routing: 'credentials', billing: 'usage' };
+                let target = legacyHashMap[name] || name;
                 let found = false;
                 sections.forEach((sec) => {
                     if (sec.getAttribute('data-section') === target) found = true;
@@ -3904,7 +3886,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 Object.values(chartInstances).forEach((inst) => inst && inst.resize());
             });
 
-            // 侧栏导航：点击切换分区，地址栏 hash 保持同步，便于刷新/分享直达
+            // 侧栏导航：点击滚动到对应分区，地址栏 hash 保持同步，便于刷新/分享直达
             document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => {
                 btn.addEventListener('click', () => activateSection(btn.getAttribute('data-nav')));
             });
