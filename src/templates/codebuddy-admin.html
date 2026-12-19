@@ -636,6 +636,8 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
             let flashWindowsState = {};
             /** 上游 usage.quota 回报的权威窗口（来自 /codebuddyFE/status 的 quotaWindows，按账号分账） */
             let quotaWindowsState = null;
+            /** 模型级冷却清单（来自 /codebuddyFE/status 的 modelCooldowns，按凭证文件名分账） */
+            let modelCooldownsState = {};
             /** 账号文件名 -> 展示名（邮箱/用户名），供统计面板按账号展示 */
             let credentialDisplayMap = {};
             let lastIntlModelSeries = null;
@@ -661,6 +663,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     const data = await response.json();
                     flashWindowsState = data.flashWindows || {};
                     quotaWindowsState = data.quotaWindows || null;
+                    modelCooldownsState = data.modelCooldowns || {};
 
                     // Render the page with status data
                     renderTenantPage({
@@ -954,6 +957,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     : {};
                 for (const key of Object.keys(byAccount)) accountSet.add(key);
                 for (const key of Object.keys(flashWindowsState || {})) accountSet.add(key);
+                for (const key of Object.keys(modelCooldownsState || {})) accountSet.add(key);
                 const accounts = Array.from(accountSet);
                 const sg = intlModelSeries ? intlModelSeries[FLASH_SG_MODEL_NAME] : null;
                 const sgInput = sumModelTokens(sg, 'input');
@@ -985,6 +989,25 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                             '<div class="flash-quota-title"><strong>' + escapeHtml(display) + ' · ' + FLASH_MODEL_NAME + '</strong><span>已用 ' + pct + '% · 剩余 ' + (100 - pctNum).toFixed(1) + '%</span></div>' +
                             '<div class="quota-track"><div class="quota-fill" style="width:' + pct + '%;background:' + color + ';"></div></div>' +
                             '<div class="flash-quota-meta"><span>上游重置：' + fmtTime(reset) + shared + '</span><span>' + (updated ? '数据更新 ' + updated : '') + '</span></div>' +
+                            '</div>';
+                        continue;
+                    }
+                    const cooldownList = (modelCooldownsState && modelCooldownsState[accountKey]) || [];
+                    const flashCooldown = Array.isArray(cooldownList)
+                        ? cooldownList.find((c) => c && c.model === FLASH_MODEL_NAME)
+                        : null;
+                    if (flashCooldown) {
+                        const isQuota = flashCooldown.source === 'quota';
+                        const resetText = flashCooldown.resetAt ? fmtTime(flashCooldown.resetAt) : '';
+                        const title = isQuota ? '今日额度已用完' : '暂时受限';
+                        const meta = resetText
+                            ? (isQuota ? '额度重置：' : '恢复时间：') + resetText
+                            : '剩余 ' + (flashCooldown.remainingStr || '—');
+                        html +=
+                            '<div class="flash-quota" style="margin-bottom:8px;">' +
+                            '<div class="flash-quota-title"><strong>' + escapeHtml(display) + ' · ' + FLASH_MODEL_NAME + '</strong><span>' + title + ' · 剩余 0.0%</span></div>' +
+                            '<div class="quota-track"><div class="quota-fill" style="width:100%;background:#ef4444;"></div></div>' +
+                            '<div class="flash-quota-meta"><span>' + meta + '</span><span>上游额度冷却（模型级，账号整体仍可用）</span></div>' +
                             '</div>';
                         continue;
                     }
@@ -1198,6 +1221,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         const data = await resp.json();
                         flashWindowsState = data.flashWindows || {};
                         quotaWindowsState = data.quotaWindows || null;
+                        modelCooldownsState = data.modelCooldowns || {};
                         if (lastIntlModelSeries) {
                             renderIntlFlashQuota(lastIntlModelSeries, currentMonth || getCurrentMonth());
                         }

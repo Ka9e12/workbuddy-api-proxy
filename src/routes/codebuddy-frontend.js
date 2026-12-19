@@ -166,6 +166,18 @@ async function handleStatus(req, res) {
     const tm = credentialStore.getTokenManager();
     const apiInfo = getGatewayApiKeyInfo();
     const usage = await gatherAllStats('codebuddy');
+    // 模型级冷却（如 code 6004「今日额度已用完」）可能没有对应的上游 usage.quota 上报，
+    // 面板需要这份数据才能把「等待首次使用」纠正为真实的额度耗尽状态
+    const modelCooldowns = {};
+    try {
+        for (const cred of tm.getCredentialsInfo()) {
+            if (Array.isArray(cred.modelCooldowns) && cred.modelCooldowns.length > 0) {
+                modelCooldowns[cred.filename] = cred.modelCooldowns;
+            }
+        }
+    } catch (error) {
+        logger.debug(`收集模型冷却信息失败: ${error.message}`);
+    }
     sendJson(res, 200, {
         hasCredentials: tm.hasCredentials(),
         credentialCount: tm.credentials?.length || 0,
@@ -174,6 +186,7 @@ async function handleStatus(req, res) {
         usage,
         flashWindows: credentialStore.getFlashWindows(),
         quotaWindows: credentialStore.getQuotaWindows(),
+        modelCooldowns,
         cluster: {mode: isClusterMode(), port: getCurrentPort()}
     });
 }

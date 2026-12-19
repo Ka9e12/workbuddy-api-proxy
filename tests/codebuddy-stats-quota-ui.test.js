@@ -46,20 +46,20 @@ const FLASH_SG_FALLBACK_CREDITS_PER_MTOKEN = 2.815;
 const FLASH_CN_FALLBACK_CREDITS_PER_MTOKEN = 13.82;
 `;
 
-function buildHarness({credentialDisplayMap = {}, quotaWindowsState = null, flashWindowsState = null, intlCreditSummary = null, cnCreditSummary = null} = {}) {
+function buildHarness({credentialDisplayMap = {}, quotaWindowsState = null, flashWindowsState = null, modelCooldownsState = {}, intlCreditSummary = null, cnCreditSummary = null} = {}) {
     const elements = {
         intlFlashQuota: {innerHTML: ''},
         cnFlashQuota: {innerHTML: ''}
     };
     const doc = {getElementById(id) { return elements[id] || null; }};
     const api = new Function(
-        'document', 'credentialDisplayMap', 'quotaWindowsState', 'flashWindowsState', 'intlCreditSummary', 'cnCreditSummary',
+        'document', 'credentialDisplayMap', 'quotaWindowsState', 'flashWindowsState', 'modelCooldownsState', 'intlCreditSummary', 'cnCreditSummary',
         `
         ${CONST_SOURCE}
         ${FN_SOURCE}
         return {formatWanTokens, renderIntlFlashQuota, renderCnFlashQuota};
         `
-    )(doc, credentialDisplayMap, quotaWindowsState, flashWindowsState, intlCreditSummary, cnCreditSummary);
+    )(doc, credentialDisplayMap, quotaWindowsState, flashWindowsState, modelCooldownsState, intlCreditSummary, cnCreditSummary);
     return {api, elements};
 }
 
@@ -153,4 +153,49 @@ test('没有可用积分时仍展示等待首次使用，不出现已用 / 剩�
     const out = elements.cnFlashQuota.innerHTML;
     assert.match(out, /等待首次使用/);
     assert.doesNotMatch(out, /本月预估已用/);
+});
+
+test('国际站 flash：模型级额度冷却时展示「今日额度已用完」与重置时间，不再显示等待首次使用', () => {
+    const {api, elements} = buildHarness({
+        credentialDisplayMap: {'a.json': {name: 'demo-intl-a@example.com', realm: 'intl'}},
+        quotaWindowsState: {intl: {byAccount: {}}},
+        flashWindowsState: {},
+        modelCooldownsState: {
+            'a.json': [{model: 'deepseek-v4.1-flash', remainingMs: 3600000, remainingStr: '1h', resetAt: '2026-12-19T18:00:00+08:00', source: 'quota'}]
+        }
+    });
+    api.renderIntlFlashQuota({}, '2026-12');
+    const out = elements.intlFlashQuota.innerHTML;
+    assert.match(out, /今日额度已用完/);
+    assert.match(out, /额度重置：\d{2}-\d{2} \d{2}:\d{2}/);
+    // 仅账号级 flash 卡片不再显示等待首次使用；sg 汇总卡片不受影响
+    assert.doesNotMatch(out, /deepseek-v4\.1-flash<\/strong><span>等待首次使用/);
+});
+
+test('国际站 flash：模型级冷却已解除（列表为空）时回退到本地估算', () => {
+    const {api, elements} = buildHarness({
+        credentialDisplayMap: {'a.json': {name: 'demo-intl-a@example.com', realm: 'intl'}},
+        quotaWindowsState: {intl: {byAccount: {}}},
+        flashWindowsState: {},
+        modelCooldownsState: {}
+    });
+    api.renderIntlFlashQuota({}, '2026-12');
+    const out = elements.intlFlashQuota.innerHTML;
+    assert.match(out, /deepseek-v4\.1-flash<\/strong><span>等待首次使用/);
+    assert.doesNotMatch(out, /今日额度已用完/);
+});
+
+test('国际站 flash：冷却的是其他模型时不影响 flash 卡片', () => {
+    const {api, elements} = buildHarness({
+        credentialDisplayMap: {'a.json': {name: 'demo-intl-a@example.com', realm: 'intl'}},
+        quotaWindowsState: {intl: {byAccount: {}}},
+        flashWindowsState: {},
+        modelCooldownsState: {
+            'a.json': [{model: 'gpt-5.5', remainingMs: 3600000, remainingStr: '1h', resetAt: '2026-12-19T18:00:00+08:00', source: 'quota'}]
+        }
+    });
+    api.renderIntlFlashQuota({}, '2026-12');
+    const out = elements.intlFlashQuota.innerHTML;
+    assert.doesNotMatch(out, /今日额度已用完/);
+    assert.match(out, /等待首次使用/);
 });
