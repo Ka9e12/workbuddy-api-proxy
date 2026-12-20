@@ -57,8 +57,12 @@
     --warning-strong: #ea580c;
     --warning-bg: #fff7ed;
     --warning-border: #fed7aa;
-    --warning-text: #ea580c;
-    --amber-text: #f59e0b;
+    /* 提醒色：进度 70%–90%、临近到期、待刷新等「需留意但不紧急」的状态，用柔和的紫罗兰替代刺眼的橙黄 */
+    --caution: #7c3aed;
+    --caution-strong: #6d28d9;
+    --caution-bg: #f3eeff;
+    --caution-border: #ddd0fb;
+    --caution-text: #6d28d9;
     --danger: #ef4444;
     --danger-strong: #dc2626;
     --danger-bg: #fef2f2;
@@ -157,13 +161,16 @@ html[data-theme="dark"] {
     --success-text: #34d399;
     --warning-bg: #2a1d10;
     --warning-border: #5a3a17;
-    --warning-text: #fb923c;
-    --amber-text: #fbbf24;
+    --caution: #a78bfa;
+    --caution-strong: #c4b5fd;
+    --caution-bg: #241d3a;
+    --caution-border: #3f3268;
+    --caution-text: #c4b5fd;
     --danger-bg: #2c1618;
     --danger-text: #f87171;
     --link-text: #79c0ff;
     --violet: #9b8cff;
-    /* 深色下实心警示按钮（禁用/重置）用降饱和的橙，避免高饱和橙在暗底上过于刺眼；饱和度较原橙累计降约三成，色相和亮度基本不变 */
+    /* 深色下实心警示按钮（禁用）用降饱和的橙，避免高饱和橙在暗底上过于刺眼；饱和度较原橙累计降约三成，色相和亮度基本不变 */
     --warning: #d47937;
     --warning-strong: #e08b48;
     --travel-idle-bg: #123326;
@@ -571,7 +578,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
 .badge-realm { background: var(--badge-neutral-bg); color: var(--badge-neutral-text); font-size: 12px; padding: 2px 8px; border-radius: 10px; font-weight: 550; }
 .model-realm { padding: 16px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); margin-bottom: 14px; }
 .badge-expiry { display: inline-block; background: var(--badge-neutral-bg); color: var(--badge-neutral-text); font-size: 12px; padding: 2px 8px; border-radius: 10px; margin-left: 6px; font-weight: 550; white-space: nowrap; }
-.badge-expiry.warn { background: var(--warning-bg); color: var(--warning-text); }
+.badge-expiry.warn { background: var(--caution-bg); color: var(--caution-text); }
 .badge-expiry.urgent { background: var(--danger-bg); color: var(--danger-text); }
 .credential-info { min-width: 0; }
 .credential-info h4 { font-size: 14px; font-weight: 650; color: var(--heading); margin-bottom: 3px; word-break: break-word; overflow-wrap: anywhere; line-height: 1.7; }
@@ -670,8 +677,8 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
     color: #fff; font-weight: 700; font-size: 14px; font-variant-numeric: tabular-nums;
     box-shadow: 0 3px 8px rgba(102, 126, 234, 0.3);
 }
-.guide-step.is-note { background: var(--warning-bg); border-color: var(--warning-border); }
-.guide-step.is-note .guide-step-num { background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%); box-shadow: 0 3px 8px rgba(234, 88, 12, 0.25); }
+.guide-step.is-note { background: var(--caution-bg); border-color: var(--caution-border); }
+.guide-step.is-note .guide-step-num { background: linear-gradient(135deg, var(--caution-strong) 0%, var(--caution) 100%); box-shadow: 0 3px 8px rgba(124, 58, 237, 0.25); }
 .guide-step-body { flex: 1; min-width: 0; }
 .guide-step-title { font-weight: 700; color: var(--heading); margin-bottom: 6px; font-size: 16px; line-height: 1.4; letter-spacing: -0.005em; }
 .guide-step-desc { font-size: 14px; color: var(--text-2); line-height: 1.8; }
@@ -1277,7 +1284,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     if (upstream && Number.isFinite(Number(upstream.percent)) && upstream.resetAt) {
                         const pctNum = Math.max(0, Math.min(100, Number(upstream.percent)));
                         const pct = pctNum.toFixed(1);
-                        const color = pctNum >= 90 ? '#ef4444' : pctNum >= 70 ? '#f59e0b' : '#10b981';
+                        const color = pctNum >= 90 ? '#ef4444' : pctNum >= 70 ? 'var(--caution)' : '#10b981';
                         const reset = new Date(upstream.resetAt);
                         const updated = upstream.updatedAt ? fmtTime(upstream.updatedAt) : '';
                         const shared = Array.isArray(upstream.sharedModels) && upstream.sharedModels.length
@@ -1315,7 +1322,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     const limit = (win && Number(win.limit)) || FLASH_TOKEN_LIMIT;
                     const ratio = Math.max(0, Math.min(1, used / limit));
                     const pct = (ratio * 100).toFixed(1);
-                    const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? '#f59e0b' : '#10b981';
+                    const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? 'var(--caution)' : '#10b981';
                     let title = '等待首次使用';
                     let meta = '首次调用 ' + FLASH_MODEL_NAME + ' 后开始 24 小时计时';
                     if (win && win.startAt && !win.expired) {
@@ -1357,7 +1364,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         : 0;
                     const pct = (ratio * 100).toFixed(1);
                     const remainPct = (100 - ratio * 100).toFixed(1);
-                    const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? '#f59e0b' : '#0ea5e9';
+                    const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? 'var(--caution)' : '#0ea5e9';
                     const metaLeft = hasEstimate
                         ? '国际站 ' + (intlCreditSummary.accountCount || 0) + ' 个账号可用 ' +
                           availableCredits.toLocaleString('zh-CN', {maximumFractionDigits: 2}) + ' 积分 · ' + basisText
@@ -1419,7 +1426,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     : 0;
                 const pct = (ratio * 100).toFixed(1);
                 const remainPct = (100 - ratio * 100).toFixed(1);
-                const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? '#f59e0b' : '#0ea5e9';
+                const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? 'var(--caution)' : '#0ea5e9';
                 const metaLeft = hasEstimate
                     ? '国内站 ' + (cnCreditSummary.accountCount || 0) + ' 个账号可用 ' +
                       availableCredits.toLocaleString('zh-CN', {maximumFractionDigits: 2}) + ' 积分 · ' + basisText
@@ -2417,7 +2424,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         '<summary style="cursor:pointer;color:var(--link-text);font-weight:500;">可选：不启动项目也定时执行（点击展开步骤）</summary>' +
                         '<div style="margin-top:10px;line-height:1.9;font-size:0.85rem;">' +
 
-                        '<div style="padding:8px 10px;background:var(--warning-bg);border-left:3px solid var(--amber-text);border-radius:4px;margin-bottom:12px;">' +
+                        '<div style="padding:8px 10px;background:var(--caution-bg);border-left:3px solid var(--caution);border-radius:4px;margin-bottom:12px;">' +
                         '<strong>这一步是可选的。</strong>不操作也能用——只是提醒类收益（如猫猫旅行到站后的礼物）' +
                         '要等到你下次启动项目时才会领取。' +
                         '</div>' +
@@ -2795,7 +2802,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 }
                 const ratio = Math.max(0, Math.min(1, used / capacity));
                 const pct = (ratio * 100).toFixed(1);
-                const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? '#f59e0b' : '#10b981';
+                const color = ratio >= 0.9 ? '#ef4444' : ratio >= 0.7 ? 'var(--caution)' : '#10b981';
                 return (
                     '<div class="quota-bar">' +
                     '<div class="quota-track"><div class="quota-fill" style="width:' +
@@ -2959,7 +2966,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         metricCard(
                             '最近一次作废',
                             expiryTextHtml(soonest),
-                            'var(--amber-text)',
+                            'var(--caution-text)',
                             soonest
                                 // 只标账号，包名太长了，小卡片里放不下也不是用户要看的重点
                                 ? '<span class="metric-source">' + escapeHtml(soonestAccount) + '</span>' +
@@ -2990,7 +2997,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     const remaining = available === null
                         ? '<span style="color:var(--text-3);">待查询</span>'
                         : '<strong>' + available + '</strong>';
-                    const staleTag = a.stale ? ' <span style="color:var(--amber-text);font-size:0.8rem;">(待刷新)</span>' : '';
+                    const staleTag = a.stale ? ' <span style="color:var(--caution-text);font-size:0.8rem;">(待刷新)</span>' : '';
                     // 国内站与国际站都支持签到
                     const checkinTag = !a.supportsCheckin
                         ? '<span class="badge-realm">不支持签到</span>'
@@ -3323,14 +3330,14 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         // 只说明「没有权限」，不再让用户手动删缓存文件：
                         // 重测成功的模型会自动改回可用（探测结果直接写回权限表）。
                         html += '<div class="empty-state" style="padding:6px 12px;margin-bottom:8px;">' +
-                            '<p style="color:var(--warning-text);font-size:0.88rem;">' +
+                            '<p style="color:var(--caution-text);font-size:0.88rem;">' +
                             blockedN + ' 个模型当前账号没有权限（已灰显）。' +
                             '这是根据实测结果判断的；升级套餐后点「测试模型」重测一次，' +
                             '能用的会自动变回可用。' +
                             '</p></div>';
                     }
                     if (g.fromCache) {
-                        html += '<div class="empty-state" style="padding:6px 12px;margin-bottom:8px;"><p style="color:var(--amber-text);">上游拉取失败，显示该站点最近一次结果</p></div>';
+                        html += '<div class="empty-state" style="padding:6px 12px;margin-bottom:8px;"><p style="color:var(--caution-text);">上游拉取失败，显示该站点最近一次结果</p></div>';
                     }
                     if (g.error) {
                         html += '<div class="empty-state" style="padding:6px 12px;margin-bottom:8px;"><p style="color:var(--danger-text);">' + escapeHtml(g.error) + '</p></div>';
@@ -3363,7 +3370,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                 availability = '<span style="color:var(--danger-text);font-size:0.78rem;" title="' +
                                     escapeHtml(m.blockedReason || '') + '">不可用</span>';
                             } else if (m.quotaNote) {
-                                availability = '<span style="color:var(--warning-text);font-size:0.8rem;" title="' +
+                                availability = '<span style="color:var(--caution-text);font-size:0.8rem;" title="' +
                                     escapeHtml(m.quotaNote) + '">' + escapeHtml(m.quotaNote.replace('今日额度已用完，', '')) + '</span>';
                             } else {
                                 availability = '<span style="color:var(--success-text);font-size:0.78rem;">可用</span>';
@@ -3526,7 +3533,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                 : '';
                         const scopeText = key.unrestricted
                             ? '<span style="color:var(--success-text);font-size:0.86rem;font-weight:550;">全部账号</span>'
-                            : '<span style="color:var(--warning-text);">限 ' + key.allowedCount + ' / ' + totalCredentials + ' 个账号</span>';
+                            : '<span style="color:var(--caution-text);">限 ' + key.allowedCount + ' / ' + totalCredentials + ' 个账号</span>';
                         const missingTag =
                             Array.isArray(key.allowedMissing) && key.allowedMissing.length
                                 ? '<span style="color:var(--danger-text);font-size:0.76rem;margin-left:8px;">' +
@@ -3546,14 +3553,13 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                     <button class="btn-icon" onclick="copyKeyById('${escapeHtml(key.id)}')" title="复制" aria-label="复制 Key"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
                                     <button class="btn btn-secondary btn-small" onclick="renameApiKey('${escapeHtml(key.id)}')">改名</button>
                                     <button class="btn btn-primary btn-small" onclick="openKeyScopeEditor('${escapeHtml(key.id)}')">账号权限</button>
-                                    <button class="btn btn-warning btn-small" onclick="resetApiKey('${escapeHtml(key.id)}')">重置</button>
                                     <button class="btn btn-danger btn-small" onclick="deleteApiKey('${escapeHtml(key.id)}')">删除</button>
                                 </div>
                             </div>
                         </div>`;
                     })
                     .join('');
-                // 指南里的 token 跟着第一条走，改名/重置后同步
+                // 指南里的 token 跟着第一条走，改名后同步
                 if (apiKeys[0]) {
                     apiKeyPlain = apiKeys[0].plain || '';
                     apiKeyMasked = apiKeys[0].prefix || '****';
@@ -3708,7 +3714,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                 const disabled = unrestricted ? 'disabled' : '';
                                 const tag = cred.isRoutable
                                     ? ''
-                                    : '<span style="color:var(--warning-text);font-size:0.8rem;margin-left:6px;">（' +
+                                    : '<span style="color:var(--caution-text);font-size:0.8rem;margin-left:6px;">（' +
                                       escapeHtml(cred.unroutableReason || '不可用') +
                                       '）</span>';
                                 return `<label style="display:flex;align-items:center;gap:8px;padding:5px 0;font-size:0.86rem;">
@@ -4037,7 +4043,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     });
                     let html = '<table class="guide-model-table"><thead><tr><th>模型</th><th>结果</th><th>说明</th><th>耗时</th></tr></thead><tbody>';
                     for (const r of list) {
-                        const color = r.status === 'ok' ? 'var(--success-text)' : r.blameModel ? 'var(--danger-text)' : 'var(--warning-text)';
+                        const color = r.status === 'ok' ? 'var(--success-text)' : r.blameModel ? 'var(--danger-text)' : 'var(--caution-text)';
                         html += '<tr>' +
                             '<td><code>' + escapeHtml(r.model) + '</code></td>' +
                             '<td style="color:' + color + ';font-weight:600;">' + escapeHtml(r.label) + '</td>' +
@@ -4104,7 +4110,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                     let text =
                                         '<strong>' + (s.ok || 0) + '</strong> 个可用 · ' +
                                         '<span style="color:var(--danger-text);">' + (s.failed || 0) + '</span> 个模型不可用 · ' +
-                                        '<span style="color:var(--warning-text);">' + (s.unknown || 0) + '</span> 个测不出（渠道/网络，不代表模型坏）';
+                                        '<span style="color:var(--caution-text);">' + (s.unknown || 0) + '</span> 个测不出（渠道/网络，不代表模型坏）';
                                     if (s.notTested) {
                                         text += ' · <span style="color:var(--text-3);">' + s.notTested + ' 个未测试</span>';
                                     }
@@ -4112,7 +4118,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                         text += ' · 实际消耗 ' + s.totalCredit.toFixed(3) + ' credits';
                                     }
                                     if (payload.aborted && payload.abortReason) {
-                                        text += '<div style="margin-top:6px;color:var(--warning-text);font-size:0.86rem;">' +
+                                        text += '<div style="margin-top:6px;color:var(--caution-text);font-size:0.86rem;">' +
                                             escapeHtml(payload.abortReason) + '</div>';
                                     }
                                     text += '<div style="margin-top:6px;font-size:0.78rem;color:var(--text-3);">' +
@@ -4236,25 +4242,6 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     showToast('已复制');
                 } catch {
                     showToast('复制失败', 'error');
-                }
-            }
-
-            async function resetApiKey(id) {
-                const key = findApiKey(id);
-                if (!confirm('重置「' + (key ? key.label : id) + '」的 Key？它的旧明文会立即失效，其它 Key 不受影响。')) return;
-                try {
-                    const response = await fetch(API_BASE + '/api-keys/regenerate', {
-                        method: 'POST',
-                        headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify({id})
-                    });
-                    const data = await response.json();
-                    if (!response.ok) throw new Error(data.error || '重置失败');
-                    apiKeyRevealed.add(id);
-                    await loadApiKeys();
-                    showToast('Key 已重置，新明文已展开');
-                } catch (error) {
-                    showToast('重置失败: ' + error.message, 'error');
                 }
             }
 
