@@ -9,7 +9,8 @@ import {readFileSync} from 'node:fs';
  */
 
 const html = readFileSync(new URL('../src/templates/codebuddy-admin.html', import.meta.url), 'utf8');
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+// 取最后一个内联脚本：<head> 里还有首屏主题脚本
+const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1];
 
 function extractFunction(name) {
     const marker = `function ${name}`;
