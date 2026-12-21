@@ -123,8 +123,6 @@
     --scheme-thumb-bg: #ffffff;
     --scheme-thumb-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
     --scheme-icon-color: #f59e0b;
-    /* 侧栏品牌标识：浅色下用深墨块，深色下略提亮以便在近黑侧栏上仍有轮廓 */
-    --brand-mark-bg: #0f172a;
     /* ECharts 画在 canvas 上不解析 CSS 变量，重绘前用 getComputedStyle 取这些值 */
     /* 柱状图三段固定映射（自下而上）：1=输入(命中缓存) 用最深色；2=输入(未命中缓存) 居中；3=输出 用最浅色 */
     --chart-intl-1: #6d28d9;
@@ -221,7 +219,6 @@ html[data-theme="dark"] {
     --scheme-thumb-bg: #2b3648;
     --scheme-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
     --scheme-icon-color: #cbd5e1;
-    --brand-mark-bg: #334155;
     /* 深色下沿用同一映射：命中缓存最深、输出最浅，整体色阶提亮以保证在暗底上的可辨识度 */
     --chart-intl-1: #7c5cf0;
     --chart-intl-2: #a78bfa;
@@ -269,14 +266,12 @@ button { -webkit-tap-highlight-color: transparent; }
     padding: 0 14px 18px;
 }
 .sidebar-brand { display: flex; align-items: center; gap: 12px; height: 64px; padding: 0 8px; margin-bottom: 10px; }
-/* 品牌标识：纯色墨块的印章式图形，不用渐变，靠剪影和负形在浅色/深色侧栏上都成立 */
+/* 品牌标识：信鸽 Buddy。茄紫纯色圆角块（#6D28D9）配白色修长鸽形，浅色/深色侧栏共用同一块底色；圆角与底色都画在 SVG 里，随尺寸等比缩放 */
 .sidebar-brand-mark {
-    width: 36px; height: 36px; border-radius: 11px; flex: 0 0 auto;
-    background: var(--brand-mark-bg);
-    color: #fff;
+    width: 36px; height: 36px; flex: 0 0 auto;
     display: inline-flex; align-items: center; justify-content: center;
 }
-.sidebar-brand-mark svg { display: block; width: 28px; height: 28px; }
+.sidebar-brand-mark svg { display: block; width: 100%; height: 100%; }
 .sidebar-brand-text { font-size: 15px; font-weight: 700; color: var(--heading); line-height: 1.25; letter-spacing: -0.01em; }
 .sidebar-brand-text small { display: block; font-size: 12px; font-weight: 500; color: var(--text-3); margin-top: 2px; letter-spacing: 0; }
 .nav-list { list-style: none; display: flex; flex-direction: column; gap: 3px; }
@@ -728,8 +723,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
     body { flex-direction: column; }
     .sidebar { width: 100%; flex: 0 0 auto; height: auto; position: sticky; top: 0; z-index: 60; flex-direction: row; align-items: center; gap: 6px; border-right: none; border-bottom: 1px solid var(--border); padding: 6px 12px; overflow-x: auto; overflow-y: hidden; background: var(--mobile-nav-bg); -webkit-backdrop-filter: saturate(1.6) blur(14px); backdrop-filter: saturate(1.6) blur(14px); }
     .sidebar-brand { height: 40px; margin: 0; padding: 0 4px 0 0; flex: 0 0 auto; }
-    .sidebar-brand-mark { width: 30px; height: 30px; border-radius: 9px; }
-    .sidebar-brand-mark svg { width: 23px; height: 23px; }
+    .sidebar-brand-mark { width: 30px; height: 30px; }
     .sidebar-brand-text { display: none; }
     .nav-list { flex-direction: row; gap: 2px; flex: 1; min-width: max-content; }
     .nav-item { padding: 7px 10px; font-size: 13.5px; white-space: nowrap; gap: 6px; }
@@ -773,10 +767,9 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
         <aside class="sidebar" aria-label="主导航">
             <div class="sidebar-brand">
                 <span class="sidebar-brand-mark" aria-hidden="true">
-                    <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-                        <path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M3.5 22.5 C7.5 22.5 9.6 19.8 11.4 16.6 C13.6 12.7 16.6 8.6 22.4 8.2 C25.6 8 27.9 9.6 28.2 12 C28.4 14.3 26.6 15.9 24.4 15.6 C22.9 15.4 22 14.4 22.2 13.2 C20.3 14.3 19.1 16.6 18.4 19.2 C17.6 22.2 16.9 25.4 13.4 27.1 C9.8 28.8 5.6 27.8 3.4 25.4 C2.9 24.8 3 23.2 3.5 22.5 Z M16.4 13.9 L17.7 16.6 L20.4 17.9 L17.7 19.2 L16.4 21.9 L15.1 19.2 L12.4 17.9 L15.1 16.6 Z"/>
-                        <circle cx="6.4" cy="18.4" r="1.5" fill="currentColor"/>
-                        <circle cx="10.2" cy="12.6" r="1" fill="currentColor"/>
+                    <svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+                        <rect width="48" height="48" rx="11" fill="#6D28D9"/>
+                        <g transform="translate(6.8 2.9) scale(0.0675 0.0825)" fill="#fff"><path d="M160.8 96.5c14 17 31 30.9 49.5 42.2c25.9 15.8 53.7 25.9 77.7 31.6v-31.5c-22.2-30.3-38-67.3-39.4-110.8c-.4-11.3-7.5-21.5-18.4-24.4c-7.6-2-15.8-.2-21 5.8c-13.3 15.4-32.7 44.6-48.4 87.2zM320 144v64c-60.8-5.1-185-43.8-219.3-157.2C97.4 40 87.9 32 76.6 32c-7.9 0-15.3 3.9-18.8 11C46.8 65.9 32 112.1 32 176c0 116.9 80.1 180.5 118.4 202.8L11.8 416.6C6.7 418 2.6 421.8.9 426.8s-.8 10.6 2.3 14.8C21.7 466.2 77.3 512 160 512c3.6 0 7.2-1.2 10-3.5l75.6-60.5H320c88.4 0 160-71.6 160-160V128l29.9-44.9c1.3-2 2.1-4.4 2.1-6.8c0-6.8-5.5-12.3-12.3-12.3H400c-44.2 0-80 35.8-80 80m80-16a16 16 0 1 1 0 32a16 16 0 1 1 0-32"/></g>
                     </svg>
                 </span>
                 <span class="sidebar-brand-text">CodeBuddy<small>管理面板</small></span>
