@@ -32,6 +32,7 @@ import {randomBytes} from 'crypto';
 import {existsSync, mkdirSync, writeFileSync} from 'fs';
 import {join} from 'path';
 import {intEnv} from '../../utils/env.js';
+import {extractReasoningMeta, resolveReasoningEffort, isExplicitDisable} from './reasoning-effort.js';
 
 /** CodeBuddy 流空闲超时（毫秒）：两次数据块间隔超过此值即判流卡死。默认 5 分钟，可用环境变量覆盖 */
 function idleTimeoutMs() {
@@ -474,7 +475,7 @@ export async function getModels(credential = null) {
  * @param {Object} credential
  * @returns {Promise<Array>}
  */
-async function fetchUpstreamRawModels(credential) {
+async function fetchUpstreamRawModels(credential, {timeout = 8000} = {}) {
     const baseUrl = getCodebuddyBaseUrl(credential.base_url);
     const headers = codebuddyHeaders(credential.bearer_token, {
         userId: credential.user_id,
@@ -487,7 +488,7 @@ async function fetchUpstreamRawModels(credential) {
     const response = await request(`${baseUrl}/v3/config`, {
         method: 'GET',
         headers,
-        timeout: 8000
+        timeout
     });
 
     if (response.status !== 200) {
@@ -500,6 +501,76 @@ async function fetchUpstreamRawModels(credential) {
         throw new Error('/v3/config 返回的模型列表为空');
     }
     return models;
+}
+
+/**
+ * 推理能力元数据缓存：按站点分键（国内/国际两站的档位和开关能力不同）。
+ * 值：{expireAt, byModel: Map<modelId, meta|null>, fetchedAt}
+ * meta 为 extractReasoningMeta 的结果；条目没有 reasoning 字段时记 null（能力未知）。
+ */
+const MODEL_REASONING_CACHE = new Map();
+const reasoningInflight = new Map();
+const REASONING_META_TTL_MS = 5 * 60 * 1000;
+// 拉取失败后的冷却：元数据只是增强映射，上游连不上时不能让每个请求都再等一轮超时
+const REASONING_META_FAIL_COOLDOWN_MS = 15 * 1000;
+
+/**
+ * 取某站点某模型的推理能力元数据（/v3/config 的 reasoning 字段）。
+ * 缓存命中直接返回；过期或缺失时拉一次 /v3/config，失败回退到旧缓存，再不行返回 null。
+ * 并发请求共享同一个拉取，避免每个请求都打一次 config。
+ * @param {Object} credential
+ * @param {string} modelId
+ * @returns {Promise<{supportedEfforts: string[], defaultEffort: string|null, fixedEffort: string|null, canDisableThinking: boolean|undefined}|null>}
+ */
+export async function getReasoningMeta(credential, modelId) {
+    const baseUrl = getCodebuddyBaseUrl(credential?.base_url);
+    const cacheKey = `${realmKeyOf(credential)}|${baseUrl}`;
+    const now = Date.now();
+    const cached = MODEL_REASONING_CACHE.get(cacheKey);
+    if (cached && now < cached.expireAt) {
+        return cached.byModel.get(modelId) ?? null;
+    }
+    if (!credential) return null;
+
+    // 并发去重：同一站点的多个请求同时过期时只拉一次
+    let inflight = reasoningInflight.get(cacheKey);
+    if (!inflight) {
+        // 元数据拉取用更短的超时：它只是增强映射，上游卡住时不能让主请求多等一轮首字节超时
+        const metaTimeout = Math.min(connectTimeoutMs(), 3000);
+        inflight = fetchUpstreamRawModels(credential, {timeout: metaTimeout})
+            .then((rawModels) => {
+                const byModel = new Map();
+                for (const raw of rawModels) {
+                    if (!raw || typeof raw.id !== 'string') continue;
+                    byModel.set(raw.id, extractReasoningMeta(raw));
+                }
+                MODEL_REASONING_CACHE.set(cacheKey, {
+                    expireAt: Date.now() + REASONING_META_TTL_MS,
+                    byModel,
+                    fetchedAt: Date.now()
+                });
+                return byModel;
+            })
+            .catch((error) => {
+                logger.warn(`[CodeBuddy] 拉取推理能力元数据失败(${cacheKey}): ${error.message}`);
+                // 回退：有旧缓存就继续用，没有就返回 null；同时进入冷却，避免每个请求都再等一轮超时
+                const stale = MODEL_REASONING_CACHE.get(cacheKey);
+                const failUntil = Date.now() + REASONING_META_FAIL_COOLDOWN_MS;
+                if (stale) {
+                    stale.expireAt = failUntil;
+                } else {
+                    MODEL_REASONING_CACHE.set(cacheKey, {expireAt: failUntil, byModel: new Map(), fetchedAt: 0});
+                }
+                return stale ? stale.byModel : null;
+            })
+            .finally(() => {
+                reasoningInflight.delete(cacheKey);
+            });
+        reasoningInflight.set(cacheKey, inflight);
+    }
+    const byModel = await inflight;
+    if (!byModel) return null;
+    return byModel.get(modelId) ?? null;
 }
 
 /**
@@ -740,8 +811,28 @@ export async function createChatCompletions(payload, options = {}) {
     }
 
     const url = getCodebuddyApiUrl(baseUrl);
+
+    // 推理强度按「当次站点 + 当次模型」的上游元数据解析，而不是客户端原样透传：
+    // 两站同一模型的档位/默认档/能否关闭思考都不同（如 glm-5.3 国内默认 max、国际默认 high）。
+    // 解析结果写回 requestPayload.reasoning_effort，再交给 normalizePayload 定字段顺序。
+    const rawEffort = requestPayload.reasoning_effort;
+    const explicitDisable = isExplicitDisable(rawEffort) || (rawEffort === undefined && options.thinkingDisabled === true);
+    const meta = await getReasoningMeta(credential, requestPayload.model);
+    const decision = resolveReasoningEffort(meta, explicitDisable ? '' : rawEffort, {
+        disabled: explicitDisable,
+        model: requestPayload.model
+    });
+    if (decision.effort === null) {
+        requestPayload.reasoning_effort = '';
+    } else {
+        requestPayload.reasoning_effort = decision.effort;
+    }
+    // 日志只保留排查要用的信息：客户端请求的档位（没指定记 default）、实际发给上游的档位、账号。
+    // 解析原因（upstream-default / exact / cannot-disable 等）不再打进日志，避免干扰阅读。
+    const requestedLabel = rawEffort === undefined ? 'default' : (rawEffort === '' ? '(disabled)' : rawEffort);
+    const effortLabel = decision.effort === null || decision.effort === undefined ? '(omitted)' : decision.effort;
     logger.info(
-        `[CodeBuddy]: ${baseUrl}, model: ${payload.model}, effort: ${requestPayload.reasoning_effort || 'high'}, credential: ${userId}`
+        `[CodeBuddy]: ${baseUrl}, model: ${payload.model}, requested: ${requestedLabel}, effort: ${effortLabel} , ${userId}`
     );
 
     const normalizedBody = normalizePayload(requestPayload, {source: 'codebuddy', upstream: baseUrl});

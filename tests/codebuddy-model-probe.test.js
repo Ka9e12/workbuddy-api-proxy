@@ -93,6 +93,12 @@ test('空错误不抛异常', () => {
 /** 起一个可控的上游：按模型名决定返回什么 */
 async function startProbeUpstream(behavior) {
     const server = createServer((req, res) => {
+        // 推理能力元数据拉取：空模型列表，不参与探测计数
+        if (req.method === 'GET' && req.url.startsWith('/v3/config')) {
+            res.writeHead(200, {'Content-Type': 'application/json'});
+            res.end(JSON.stringify({data: {models: []}}));
+            return;
+        }
         let body = '';
         req.on('data', (c) => (body += c));
         req.on('end', () => {

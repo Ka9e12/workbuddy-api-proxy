@@ -368,8 +368,9 @@ export function anthropicToOpenAI(anthropicPayload) {
 
     // reasoning_effort 统一由 resolveThinkingConfig + normalizePayload 处理
     const thinkingConfig = resolveThinkingConfig(anthropicPayload);
+    // 显式关闭才设空串（normalizePayload 识别后删除字段、不补默认值）；
+    // adaptive 未给 effort 时不设字段，由 createChatCompletions 按上游默认档决定
     if (thinkingConfig.disabled) {
-        // 显式设空字符串，normalizePayload 识别后删除字段、不补默认值
         openAIPayload.reasoning_effort = '';
     } else if (thinkingConfig.effort) {
         openAIPayload.reasoning_effort = thinkingConfig.effort;
@@ -395,19 +396,23 @@ function resolveThinkingConfig(anthropicPayload) {
     let effort = null;
 
     // 1. 优先从 output_config.effort 读取（Claude Code 新版传递方式）
+    //    原样透传上游支持的档位（含 max / xhigh），不在这里做站点或模型层面的收窄——
+    //    各模型真正支持哪些档位由上游 /v3/config 的 reasoning 元数据决定，
+    //    统一在 createChatCompletions 里按当次站点+模型映射。
     const outputEffort = anthropicPayload.output_config?.effort;
     if (outputEffort && typeof outputEffort === 'string') {
-        const effortMap = {low: 'low', medium: 'medium', high: 'high', max: 'high'};
-        const mapped = effortMap[outputEffort.toLowerCase()];
-        if (mapped) {
-            effort = mapped;
+        const normalized = outputEffort.trim().toLowerCase();
+        if (['low', 'medium', 'high', 'xhigh', 'max'].includes(normalized)) {
+            effort = normalized;
         }
     }
 
     // 2. 根据 thinking 配置推断
     if (!effort && thinking) {
         if (thinking.type === 'adaptive') {
-            effort = 'high';
+            // adaptive 只表示“由模型自己决定”，不替用户锁定 high：
+            // 留空交给上游默认档（或 normalizePayload 的默认 high）
+            effort = null;
         } else if (thinking.type === 'enabled' && thinking.budget_tokens) {
             if (thinking.budget_tokens <= 4000) effort = 'low';
             else if (thinking.budget_tokens <= 16000) effort = 'medium';

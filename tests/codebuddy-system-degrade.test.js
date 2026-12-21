@@ -137,6 +137,12 @@ test('minimalSystemDegrade：多模态 user 前插独立 user 不搅乱原数组
 async function startDegradeUpstream(decide) {
     const seen = [];
     const server = createServer((req, res) => {
+        // 推理能力元数据拉取：空模型列表，不计入降级判定
+        if (req.method === 'GET' && req.url.startsWith('/v3/config')) {
+            res.writeHead(200, {'Content-Type': 'application/json'});
+            res.end(JSON.stringify({data: {models: []}}));
+            return;
+        }
         let body = '';
         req.on('data', (c) => (body += c));
         req.on('end', () => {
