@@ -267,12 +267,13 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .sidebar-brand { display: flex; align-items: center; gap: 12px; height: 64px; padding: 0 8px; margin-bottom: 10px; }
 .sidebar-brand-mark {
-    width: 34px; height: 34px; border-radius: 10px; flex: 0 0 auto;
-    background: linear-gradient(135deg, #0a84ff 0%, #5b6cf0 55%, #7c5cff 100%);
-    color: #fff; box-shadow: 0 4px 12px rgba(59, 110, 246, 0.32);
+    width: 36px; height: 36px; border-radius: 11px; flex: 0 0 auto;
+    background: linear-gradient(140deg, #1a8cff 0%, #4d6bf5 48%, #8b5cf6 100%);
+    color: #fff;
+    box-shadow: 0 6px 16px -6px rgba(59, 110, 246, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.28);
     display: inline-flex; align-items: center; justify-content: center;
-    font-weight: 750; font-size: 13.5px; letter-spacing: 0.02em;
 }
+.sidebar-brand-mark svg { display: block; width: 24px; height: 24px; }
 .sidebar-brand-text { font-size: 15px; font-weight: 700; color: var(--heading); line-height: 1.25; letter-spacing: -0.01em; }
 .sidebar-brand-text small { display: block; font-size: 12px; font-weight: 500; color: var(--text-3); margin-top: 2px; letter-spacing: 0; }
 .nav-list { list-style: none; display: flex; flex-direction: column; gap: 3px; }
@@ -725,6 +726,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
     .sidebar { width: 100%; flex: 0 0 auto; height: auto; position: sticky; top: 0; z-index: 60; flex-direction: row; align-items: center; gap: 6px; border-right: none; border-bottom: 1px solid var(--border); padding: 6px 12px; overflow-x: auto; overflow-y: hidden; background: var(--mobile-nav-bg); -webkit-backdrop-filter: saturate(1.6) blur(14px); backdrop-filter: saturate(1.6) blur(14px); }
     .sidebar-brand { height: 40px; margin: 0; padding: 0 4px 0 0; flex: 0 0 auto; }
     .sidebar-brand-mark { width: 30px; height: 30px; border-radius: 9px; }
+    .sidebar-brand-mark svg { width: 20px; height: 20px; }
     .sidebar-brand-text { display: none; }
     .nav-list { flex-direction: row; gap: 2px; flex: 1; min-width: max-content; }
     .nav-item { padding: 7px 10px; font-size: 13.5px; white-space: nowrap; gap: 6px; }
@@ -767,7 +769,13 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
     <body>
         <aside class="sidebar" aria-label="主导航">
             <div class="sidebar-brand">
-                <span class="sidebar-brand-mark" aria-hidden="true">CB</span>
+                <span class="sidebar-brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M11 10.6 L6.4 16 L11 21.4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                        <path d="M21 10.6 L25.6 16 L21 21.4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                        <path d="M16 12.2 C16.55 14.4 17.6 15.45 19.8 16 C17.6 16.55 16.55 17.6 16 19.8 C15.45 17.6 14.4 16.55 12.2 16 C14.4 15.45 15.45 14.4 16 12.2 Z" fill="currentColor"/>
+                    </svg>
+                </span>
                 <span class="sidebar-brand-text">CodeBuddy<small>管理面板</small></span>
             </div>
             <nav aria-label="功能分区">
