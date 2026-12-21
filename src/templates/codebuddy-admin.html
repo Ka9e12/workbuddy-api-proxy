@@ -692,6 +692,14 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
 .guide-model-table td { padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--text-2); line-height: 1.55; vertical-align: top; }
 .guide-model-table tr:nth-child(even) td { background: var(--surface-2); }
 .guide-model-table td code { font-size: 13px; font-family: var(--font-mono); color: var(--heading); word-break: break-word; }
+/* 可用模型目录：只展示模型 / 倍率 / 可用性三列，列宽与模型名样式单独覆盖，避免影响复用同一样式的模型测试结果表（四列） */
+.guide-model-table.model-catalog-table th:nth-child(1) { width: 54%; }
+.guide-model-table.model-catalog-table th:nth-child(2) { width: 18%; text-align: center; }
+.guide-model-table.model-catalog-table th:nth-child(3) { width: 28%; text-align: center; }
+.model-catalog-table td:nth-child(2), .model-catalog-table td:nth-child(3) { text-align: center; }
+.model-catalog-table td:first-child { overflow-wrap: anywhere; }
+.model-catalog-table td:nth-child(2) { font-weight: 600; font-variant-numeric: tabular-nums; }
+.model-catalog-table .model-name { font-family: var(--font-sans); font-size: 14px; font-weight: 600; color: var(--heading); letter-spacing: -0.005em; }
 .guide-code-block { position: relative; background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; margin-top: 14px; overflow: hidden; box-shadow: 0 6px 18px -12px rgba(15, 23, 42, 0.45); }
 .guide-code-block pre { margin: 0; padding: 18px 58px 18px 20px; color: #e2e8f0; font-family: var(--font-mono); font-size: 13.5px; line-height: 1.7; overflow-x: auto; white-space: pre; tab-size: 2; background: transparent; }
 .guide-copy-btn { position: absolute; top: 10px; right: 10px; width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.1); color: #e2e8f0; border-radius: 8px; font-size: 13px; transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease); }
@@ -3357,7 +3365,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         if (!list || list.length === 0) continue;
                         const label = vendorNames[vendor] || vendor;
                         html += '<div class="guide-step-title" style="margin-top: 12px;">' + label + '</div>';
-                        html += '<div class="guide-step-desc"><table class="guide-model-table"><thead><tr><th>模型</th><th>说明</th><th>倍率</th><th>可用性</th></tr></thead><tbody>';
+                        html += '<div class="guide-step-desc"><table class="guide-model-table model-catalog-table"><thead><tr><th>模型</th><th>倍率</th><th>可用性</th></tr></thead><tbody>';
                         for (const m of list) {
                             // 三种状态分开显示：
                             // - 不可用（没权限 / 模型不存在）：灰显
@@ -3376,8 +3384,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                 availability = '<span style="color:var(--success-text);font-size:0.78rem;">可用</span>';
                             }
                             html += '<tr' + rowStyle + '>' +
-                                '<td><code>' + escapeHtml(m.id) + '</code></td>' +
-                                '<td>' + escapeHtml(m.name) + '</td>' +
+                                '<td><span class="model-name">' + escapeHtml(m.id) + '</span></td>' +
                                 '<td>' + fmtRate(m.creditsValue) + '</td>' +
                                 '<td>' + availability + '</td>' +
                                 '</tr>';
