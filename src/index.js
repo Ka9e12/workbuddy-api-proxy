@@ -381,8 +381,8 @@ function startConsoleREPL() {
             // 完整的端点清单（含 WS）用 h 指令随时可查，不必在启动时刷屏。
             console.log();
             console.log(`  ▸ 管理面板   ${base}/codebuddyFE`);
-            console.log(`  ▸ 接入地址   ${base}/codebuddy/anthropic   (Claude Code / DSH)`);
-            console.log(`              ${base}/codebuddy/v1            (Codex / OpenAI 兼容)`);
+            console.log(`  ▸ 接入地址   ${base}/codebuddy/anthropic   (Claude Code)`);
+            console.log(`              ${base}/codebuddy/v1            (Codex / DSH / OpenAI 兼容)`);
             console.log('  ▸ 说明       以上是本机推荐地址，固定不变，填一次即可');
             if (lanHost && lanHost !== host) {
                 const lanBase = `http://${lanHost}:${PORT}`;

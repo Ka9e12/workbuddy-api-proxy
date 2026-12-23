@@ -30,7 +30,7 @@ CodeBuddy 官方只给 OpenAI 形态的接口，而这些编码助手多数只�
 
 ## 它能给你什么
 
-**一个订阅，所有客户端都能用。** 接上之后，Claude Code 里改个 `ANTHROPIC_BASE_URL` 就能跑，工具调用、流式输出、图片输入、thinking 全部照常。Codex 走 OpenAI 协议，DSH 和 Claude Code 同走 Anthropic 协议，两者都做过兼容处理。
+**一个订阅，所有客户端都能用。** 接上之后，Claude Code 里改个 `ANTHROPIC_BASE_URL` 就能跑，工具调用、流式输出、图片输入、thinking 全部照常。Codex 和 DSH 走 OpenAI 协议，Claude Code 走 Anthropic 协议，都做过兼容处理。
 
 **多账号不互相拖累。** 加几个号，网关固定使用当前活跃号；也可以拖动排序，决定当前号不可用时的顺延顺序。当前号限流、禁用或过期时自动顺延到下一个可用号并固定下来，更靠前的号恢复后不会自动切回。当前号稳定时同一轮对话不会跳到别的号上，上游 prefix cache 也更容易命中，积分更省。
 
@@ -107,8 +107,8 @@ npm run dev    # 开发用，改代码自动重启（等价于 node --watch）
 
 ```
   ▸ 管理面板   http://127.0.0.1:3088/codebuddyFE
-  ▸ 接入地址   http://127.0.0.1:3088/codebuddy/anthropic   (Claude Code / DSH)
-              http://127.0.0.1:3088/codebuddy/v1            (Codex / OpenAI 兼容)
+  ▸ 接入地址   http://127.0.0.1:3088/codebuddy/anthropic   (Claude Code)
+              http://127.0.0.1:3088/codebuddy/v1            (Codex / DSH / OpenAI 兼容)
   ▸ 说明       以上是本机推荐地址，固定不变，填一次即可
   ▸ 局域网     http://10.252.114.174:3088/codebuddy/anthropic   (其他设备用，可能随网络变化)
               http://10.252.114.174:3088/codebuddy/v1
@@ -168,8 +168,8 @@ npm run dev    # 开发用，改代码自动重启（等价于 node --watch）
 | 字段 | 值 |
 | ---- | -- |
 | Provider ID | `codebuddy`（随便，创建后不可改） |
-| Base URL | `http://127.0.0.1:3088/codebuddy/anthropic` |
-| API protocol | **Anthropic Messages** |
+| Base URL | `http://127.0.0.1:3088/codebuddy/v1` |
+| API protocol | **OpenAI Chat Completions** |
 | API Key | `sk-xxx` |
 | Model | 至少填一个，比如 `deepseek-v4.1-flash` |
 
@@ -296,8 +296,8 @@ Codex 改完要**重开终端**才会加载新的模型列表。
 
 | 工具 | 请求地址 |
 | ---- | -------- |
-| Claude Code / DSH（Anthropic 协议） | `http://127.0.0.1:3088/codebuddy/anthropic` |
-| Codex（OpenAI 协议） | `http://127.0.0.1:3088/codebuddy/v1` |
+| Claude Code（Anthropic 协议） | `http://127.0.0.1:3088/codebuddy/anthropic` |
+| Codex / DSH（OpenAI 协议） | `http://127.0.0.1:3088/codebuddy/v1` |
 
 ---
 
@@ -603,10 +603,10 @@ npm run schedule:disable  # 删掉
 
 | 路径 | 说明 |
 | ---- | ---- |
-| `/v1/chat/completions` | OpenAI Chat 格式 |
+| `/v1/chat/completions` | OpenAI Chat 格式，DSH 走这条 |
 | `/v1/responses` | OpenAI Responses 格式，支持流式 reasoning |
 | `/v1/responses/compact` | Responses 精简模式 |
-| `/anthropic/v1/messages` | Anthropic Messages，Claude Code / DSH 走这条 |
+| `/anthropic/v1/messages` | Anthropic Messages，Claude Code 走这条 |
 | `/v1/models` · `/anthropic/v1/models` | 模型列表（CodeBuddy 按 Key 作用域收窄） |
 | `/anthropic/v1/messages/count_tokens` | 本地估算，不打上游 |
 
@@ -714,7 +714,7 @@ npm run startup:disable
 
 **401 认证失败** — Key 填的是面板「API Keys」里的 `sk-xxx`，不是 CodeBuddy 账号密码。如果刚重置过某个 Key，旧明文已经失效，得换新的那个；其它 Key 不受影响。
 
-**404 / 路径对不上** — Claude Code 和 DSH 的 Base URL 结尾**不要**带 `/v1`；Codex 要走 `/codebuddy/v1`。搞反了就会 404。
+**404 / 路径对不上** — Claude Code 的 Base URL 结尾**不要**带 `/v1`；Codex 和 DSH 要走 `/codebuddy/v1`。搞反了就会 404。
 
 **一直返回 402** — 账号余额不足，已自动冷却到次日 04:00。去面板看余额，或者换一个号。
 
