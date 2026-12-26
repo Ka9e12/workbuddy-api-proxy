@@ -2075,18 +2075,33 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     const response = await fetch(`/codebuddyFE/credentials`);
                     const data = await response.json();
                     const list = document.getElementById('credentialsList');
-                    // 出口隔离审计提示：多个账号共用同一出口时给出醒目提醒
+                    // 出口隔离说明：无论是否共用出口都常驻显示当前状态、每个账号的出口与推荐做法
                     try {
                         const auditBox = document.getElementById('egressAuditBox');
                         if (auditBox) {
                             const audit = data.egressAudit;
-                            if (audit && audit.sharedGroups && audit.sharedGroups.length > 0) {
+                            if (audit && audit.total > 0) {
                                 const sharedCount = audit.total - audit.isolated;
+                                const isShared = audit.sharedGroups && audit.sharedGroups.length > 0;
+                                const egressLines = (data.credentials || []).map((cred) => {
+                                    const name = cred.email || cred.userId || cred.filename || '未知账号';
+                                    const egressText = cred.egress === 'global' ? '全局/直连（未绑定独立出口）' : cred.egress === 'direct' ? '强制直连' : (cred.egress || '未知');
+                                    return '<div>' + escapeHtml(name) + ' → ' + escapeHtml(egressText) + '</div>';
+                                }).join('');
                                 auditBox.style.display = 'block';
+                                auditBox.style.borderColor = isShared ? 'var(--caution)' : 'var(--success-border)';
+                                auditBox.style.background = isShared ? 'var(--caution-bg)' : 'var(--success-bg)';
                                 auditBox.innerHTML =
-                                    '⚠ 出口隔离：' + sharedCount + ' 个账号与其他账号共用同一出口（共 ' + audit.sharedGroups.length + ' 组）。' +
-                                    '上游风控会按出口连坐，建议在 .env 配置 CODEBUDDY_ACCOUNT_PROXIES（JSON：user_id → 代理 URL），或在凭证文件中设置 proxy_url，为每个账号绑定独立出口。' +
-                                    '当前出口分组：' + audit.sharedGroups.map((g) => g.egress + ' ← ' + g.accounts.join('、')).join('；');
+                                    '<div style="font-weight:600;margin-bottom:4px;color:' + (isShared ? 'var(--caution-text)' : 'var(--success-text)') + ';">' +
+                                    (isShared
+                                        ? '⚠ 出口隔离：' + sharedCount + ' 个账号与其他账号共用同一出口（共 ' + audit.sharedGroups.length + ' 组）'
+                                        : '✓ 出口隔离：' + audit.total + ' 个账号各自绑定独立出口') +
+                                    '</div>' +
+                                    '<div style="margin-bottom:6px;">' + egressLines + '</div>' +
+                                    (isShared
+                                        ? '<div style="margin-bottom:6px;">当前出口分组：' + audit.sharedGroups.map((g) => escapeHtml(g.egress) + ' ← ' + escapeHtml(g.accounts.join('、'))).join('；') + '</div>'
+                                        : '') +
+                                    '<div style="color:var(--text-3);">推荐做法：为每个账号绑定一个独立出口（一个账号一个 IP/代理），上游风控会按出口连坐。在 <code>.env</code> 配置 <code>CODEBUDDY_ACCOUNT_PROXIES</code>（JSON：user_id → 代理 URL），或在凭证文件中设置 <code>proxy_url</code>；未命中的账号回退全局代理/直连。每个账号卡片上的「出口」即当前实际使用的出口（已脱敏）。</div>';
                             } else {
                                 auditBox.style.display = 'none';
                             }
