@@ -12,11 +12,57 @@
  */
 
 import {request, readBody} from '../../utils/http-client.js';
+import logger from '../../utils/logger.js';
+import {resolveProxyForCredential} from './account-proxy.js';
 
-const CLIENT_VERSION = '5.5.2';
-const CLI_VERSION = '2.137.1';
-const API_UA = `WorkBuddy/${CLIENT_VERSION} WorkBuddy AI/${CLIENT_VERSION} CLI/${CLI_VERSION}`;
+// 国际站（WorkBuddy AI）客户端版本：与国内 CodeBuddy CLI 是两套身份，不能共用 CODEBUDDY_CLI_VERSION。
+// 默认值来自抓包夹具（WorkBuddy 5.5.2 / CLI 2.137.1），只作为兜底；
+// 实际部署应通过环境变量或凭证字段对齐本机官方客户端版本，避免版本过旧被上游标记为异常客户端。
+export const DEFAULT_INTL_CLIENT_VERSION = '5.5.2';
+export const DEFAULT_INTL_CLI_VERSION = '2.137.1';
 const DEFAULT_ORIGIN = 'https://www.workbuddy.ai';
+
+const warnedDefaults = new Set();
+
+/**
+ * 解析国际站桌面/网页客户端版本（WorkBuddy/X-IDE-Version）
+ * 优先级：凭证 intl_client_version/client_version → 环境变量 CODEBUDDY_INTL_CLIENT_VERSION → 默认夹具值
+ * @returns {string}
+ */
+export function resolveIntlClientVersion(credential) {
+    const fromCred = String(credential?.intl_client_version || credential?.client_version || '').trim();
+    if (fromCred) return fromCred;
+    const fromEnv = String(process.env.CODEBUDDY_INTL_CLIENT_VERSION || '').trim();
+    if (fromEnv) return fromEnv;
+    if (!warnedDefaults.has('client')) {
+        warnedDefaults.add('client');
+        logger.warn(`[billing-intl] 未配置 CODEBUDDY_INTL_CLIENT_VERSION，使用默认国际站客户端版本 ${DEFAULT_INTL_CLIENT_VERSION}；若本机官方客户端已更新，请对齐版本号以免被识别为旧客户端。`);
+    }
+    return DEFAULT_INTL_CLIENT_VERSION;
+}
+
+/**
+ * 解析国际站内置 CLI 版本（User-Agent 里的 CLI/x.y.z）
+ * 优先级：凭证 intl_cli_version → 环境变量 CODEBUDDY_INTL_CLI_VERSION → 默认夹具值
+ * @returns {string}
+ */
+export function resolveIntlCliVersion(credential) {
+    const fromCred = String(credential?.intl_cli_version || '').trim();
+    if (fromCred) return fromCred;
+    const fromEnv = String(process.env.CODEBUDDY_INTL_CLI_VERSION || '').trim();
+    if (fromEnv) return fromEnv;
+    return DEFAULT_INTL_CLI_VERSION;
+}
+
+/**
+ * 组装国际站 API User-Agent（每次请求按当前配置解析，避免模块加载时固化）
+ * @returns {string}
+ */
+export function buildIntlApiUserAgent(credential) {
+    const clientVersion = resolveIntlClientVersion(credential);
+    const cliVersion = resolveIntlCliVersion(credential);
+    return `WorkBuddy/${clientVersion} WorkBuddy AI/${clientVersion} CLI/${cliVersion}`;
+}
 
 const STATUS_PATH = '/billing/meter/checkin-activity-status';
 const CLAIM_PATH = '/v2/billing/meter/daily-checkin';
@@ -165,21 +211,22 @@ export function claimLabel(code, msg) {
  */
 export function intlApiHeaders(credential, uidOverride) {
     const uid = uidOverride || resolveUid(credential);
+    const clientVersion = resolveIntlClientVersion(credential);
     const headers = {
         Accept: 'application/json',
         'Content-Type': 'application/json',
         Authorization: `Bearer ${credential.bearer_token}`,
-        'User-Agent': API_UA,
+        'User-Agent': buildIntlApiUserAgent(credential),
         'X-IDE-Type': 'WorkBuddy',
         'X-IDE-Name': 'WorkBuddy AI',
-        'X-IDE-Version': CLIENT_VERSION,
+        'X-IDE-Version': clientVersion,
         'X-Product': 'WorkBuddy AI'
     };
     if (uid) headers['X-User-Id'] = uid;
     return headers;
 }
 
-async function postJson(url, headers, body, timeout, retries = 3) {
+async function postJson(url, headers, body, timeout, retries = 3, proxyUrl = undefined) {
     let last = null;
     for (let attempt = 1; attempt <= retries; attempt++) {
         try {
@@ -187,7 +234,8 @@ async function postJson(url, headers, body, timeout, retries = 3) {
                 method: 'POST',
                 headers,
                 body: JSON.stringify(body === undefined || body === null ? {} : body),
-                timeout
+                timeout,
+                proxyUrl
             });
             const text = await readBody(response.body, timeout);
             let json = null;
@@ -214,14 +262,54 @@ async function postJson(url, headers, body, timeout, retries = 3) {
 }
 
 /**
+ * 国际站接口命中 11140 账号受限时，同步把该账号在凭证管理器里硬禁用。
+ * 否则签到/轮询每轮都会再次打到已受限账号（社区经验：持续撞封禁会延长封锁）。
+ * 找不到凭证（例如单测临时对象）时静默跳过。
+ */
+async function markRestrictedIfKnown(credential, err) {
+    if (!(err instanceof IntlRiskError) || err.kind !== 'restricted') return;
+    try {
+        // 延迟导入：credential-store → tenant-token-manager → credits-guard → billing-intl
+        // 静态导入会形成 ESM 循环依赖，导致模块初始化顺序报错。
+        const {credentialStore} = await import('./credential-store.js');
+        const tm = credentialStore.getTokenManager();
+        let idx = typeof tm.indexOfCredential === 'function' ? tm.indexOfCredential(credential) : -1;
+        if (idx < 0 && Array.isArray(tm.credentials)) {
+            // 签到/查询传入的常是凭证 data 的拷贝（或调用方构造的等价对象），
+            // 按引用查不到时用 user_id/文件名兜底定位，避免风控标记漏掉。
+            const userId = credential?.user_id ? String(credential.user_id) : '';
+            const email = credential?.user_info?.email || credential?.email || '';
+            const file = credential?.__filename || credential?._filename || credential?.filename || '';
+            idx = tm.credentials.findIndex((entry) => {
+                const d = entry?.data || {};
+                const name = String(entry?.filePath || '').split(/[\\/]/).pop();
+                return (userId && String(d.user_id || '') === userId) ||
+                    (email && (d.user_info?.email === email || d.email === email)) ||
+                    (file && name === file);
+            });
+        }
+        if (idx >= 0 && typeof tm.markAccountRestricted === 'function') {
+            tm.markAccountRestricted(idx, err.message);
+        }
+    } catch {
+        // 标记失败不影响签到主流程
+    }
+}
+
+/**
  * 探测国际站签到活动状态
  * 返回 {available, active, checked, note, data}
  */
 export async function detectIntlActivity(credential) {
     const origin = intlOriginFor(credential);
     const headers = intlApiHeaders(credential);
-    const res = await postJson(origin + STATUS_PATH, headers, {}, 25000);
-    checkRisk(res.status, res.json, res.text);
+    const res = await postJson(origin + STATUS_PATH, headers, {}, 25000, 3, resolveProxyForCredential(credential));
+    try {
+        checkRisk(res.status, res.json, res.text);
+    } catch (err) {
+        await markRestrictedIfKnown(credential, err);
+        throw err;
+    }
     const payload = res.json && typeof res.json === 'object' ? res.json : {};
     const data = payload.data && typeof payload.data === 'object' ? payload.data : {};
     const available = res.status === 200 && payload.code === 0;
@@ -241,8 +329,13 @@ export async function detectIntlActivity(credential) {
  */
 export async function claimIntlDaily(credential) {
     const origin = intlOriginFor(credential);
-    const res = await postJson(origin + CLAIM_PATH, intlApiHeaders(credential), {}, 25000);
-    checkRisk(res.status, res.json, res.text);
+    const res = await postJson(origin + CLAIM_PATH, intlApiHeaders(credential), {}, 25000, 3, resolveProxyForCredential(credential));
+    try {
+        checkRisk(res.status, res.json, res.text);
+    } catch (err) {
+        await markRestrictedIfKnown(credential, err);
+        throw err;
+    }
     const payload = res.json && typeof res.json === 'object' ? res.json : {};
     const message = firstText(payload.msg, payload.message);
     if (res.status === 200 && payload.code === 0) {

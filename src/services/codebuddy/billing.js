@@ -22,6 +22,8 @@ import logger from '../../utils/logger.js';
 import {request, readBody} from '../../utils/http-client.js';
 import {credentialStore} from './credential-store.js';
 import {isIntl, performIntlDaily, queryIntlCheckinStatus} from './billing-intl.js';
+import {resolveProxyForCredential} from './account-proxy.js';
+import {resolveCliVersion} from './config.js';
 import {loadBillingState, saveBillingState} from './billing-state.js';
 import {noteCreditsUpdated} from './credits-guard.js';
 
@@ -211,7 +213,7 @@ function billingHeaders(credential) {
         'X-Domain': credential.domain || 'www.codebuddy.cn',
         'X-Product': 'SaaS',
         'X-Requested-With': 'XMLHttpRequest',
-        'User-Agent': 'CLI/2.95.1'
+        'User-Agent': `CLI/${resolveCliVersion()}`
     };
 }
 
@@ -260,7 +262,8 @@ async function callBilling(credential, path, body = {}) {
         method: 'POST',
         headers: billingHeaders(credential),
         body: JSON.stringify(body),
-        timeout: 20000
+        timeout: 20000,
+        proxyUrl: resolveProxyForCredential(credential)
     });
 
     if (response.status !== 200) {

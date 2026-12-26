@@ -15,7 +15,8 @@
 
 import {randomUUID} from 'crypto';
 import {request, readBody, isNetworkError} from '../../utils/http-client.js';
-import {getCodebuddyBaseUrl, CODEBUDDY_CLI_VERSION} from './config.js';
+import {getCodebuddyBaseUrl, resolveCliVersion} from './config.js';
+import {resolveProxyForCredential} from './account-proxy.js';
 import logger from '../../utils/logger.js';
 
 export const REFRESH_VERDICT = {
@@ -52,7 +53,7 @@ function buildRefreshHeaders(credential, baseUrl) {
         'X-Requested-With': 'XMLHttpRequest',
         Origin: baseUrl,
         Referer: `${baseUrl}/`,
-        'User-Agent': `CLI/${CODEBUDDY_CLI_VERSION} CodeBuddy/${CODEBUDDY_CLI_VERSION}`,
+        'User-Agent': `CLI/${resolveCliVersion()} CodeBuddy/${resolveCliVersion()}`,
         // 安全红线：refresh token 只允许出现在刷新端点，绝不能进 chat 请求
         'X-Refresh-Token': credential.refresh_token,
         'X-Auth-Refresh-Source': 'plugin',
@@ -132,7 +133,9 @@ async function doVerify(credential) {
             method: 'POST',
             headers: buildRefreshHeaders(credential, baseUrl),
             body: '{}',
-            timeout: 15000
+            timeout: 15000,
+            // 刷新求证必须走该账号自己的出口，否则换出口会让上游看到同一 refresh token 来自两个 IP
+            proxyUrl: resolveProxyForCredential(credential)
         });
     } catch (error) {
         if (isNetworkError(error)) {

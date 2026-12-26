@@ -13,6 +13,7 @@ import {DEFAULT_BASE_URL, getCodebuddyBaseUrl, BLOCKED_DOMAINS} from './config.j
 import {broadcast} from '../../utils/cluster-broadcaster.js';
 import {writeJsonAtomic, readJsonWithFallback} from '../../utils/atomic-store.js';
 import {isCredentialBlocked} from './credits-guard.js';
+import {resolveProxyForCredential, describeProxyForLog, auditEgressIsolation} from './account-proxy.js';
 
 class TenantTokenManager {
     /**
@@ -53,6 +54,9 @@ class TenantTokenManager {
         this.softDemoted = new Map();
         // 软降级判定窗口内的连续限流计数：index → {count, firstAt, lastAt}
         this.demotionStreaks = new Map();
+        // 账号级风控限制（11140 / request illegal）：index → {reason, at}。
+        // 这是硬禁用：重新登录无效，必须人工申诉并在面板重置；持久化时按文件名存。
+        this.accountRestrictions = new Map();
         // 会话失效（401 经 refresh 求证明确 dead）连续计数：index → count。
         // 单次 dead 可能是上游轮换窗口的瞬时拒绝，连续累积到阈值才禁用，
         // 避免一次抖动直接掉一个可用号。持久化时按文件名存，增删凭证下标平移不受影响。
@@ -196,6 +200,9 @@ class TenantTokenManager {
         for (const key of this.sessionDeadFails.keys()) {
             if (key >= this.credentials.length) this.sessionDeadFails.delete(key);
         }
+        for (const key of this.accountRestrictions.keys()) {
+            if (key >= this.credentials.length) this.accountRestrictions.delete(key);
+        }
 
         this._prunePriorityOrder();
         // 重新加载后沿用原当前活跃号（按文件名对应），避免增删/改单个账号把活跃号莫名重置到 0
@@ -333,6 +340,7 @@ class TenantTokenManager {
             if (this.disabledIndexes.includes(idx)) continue;
             if (this.isTokenExpired(this.credentials[idx].data)) continue;
             if (this.isRateLimited(idx)) continue;
+            if (this.isAccountRestricted(idx)) continue;
             return idx;
         }
         return 0;
@@ -373,6 +381,21 @@ class TenantTokenManager {
                         if (idx !== undefined && Number.isFinite(count) && count > 0) {
                             this.sessionDeadFails.set(idx, count);
                         }
+                    }
+                }
+
+                // 账号级风控限制按文件名恢复：重启后不能复活被 11140 封锁的账号
+                if (state.accountRestrictions && typeof state.accountRestrictions === 'object') {
+                    const nameToIndex = new Map(
+                        this.credentials.map((c, i) => [basename(c.filePath), i])
+                    );
+                    for (const [filename, rec] of Object.entries(state.accountRestrictions)) {
+                        const idx = nameToIndex.get(filename);
+                        if (idx === undefined || !rec || typeof rec !== 'object') continue;
+                        this.accountRestrictions.set(idx, {
+                            reason: typeof rec.reason === 'string' ? rec.reason : 'account restricted',
+                            at: Number.isFinite(rec.at) ? rec.at : Date.now()
+                        });
                     }
                 }
 
@@ -458,12 +481,19 @@ class TenantTokenManager {
                 cooldowns[key].models[model] = {expiry, resetAt: rec.resetAt, source: 'quota'};
             }
 
+            const accountRestrictions = {};
+            for (const [index, rec] of this.accountRestrictions) {
+                const key = this._credentialKey(index);
+                if (key && rec) accountRestrictions[key] = {reason: rec.reason || 'account restricted', at: rec.at || Date.now()};
+            }
+
             const state = {
                 currentIndex: this.currentIndex,
                 disabledIndexes: this.disabledIndexes,
                 priorityOrder: this.priorityOrder,
                 sessionDeadFails,
                 cooldowns,
+                accountRestrictions,
                 savedAt: Date.now()
             };
 
@@ -575,6 +605,7 @@ class TenantTokenManager {
                 if (!this._isAllowed(i, allowedSet)) continue;
                 if (this.disabledIndexes.includes(i)) continue;
                 if (this.isRateLimited(i)) continue;
+                if (this.isAccountRestricted(i)) continue;
                 // 模型级冷却：仅当请求指定模型且该模型对被冷却时跳过
                 if (model && this.isModelCooled(i, model)) continue;
                 // 国际站积分保护：余额 ≤ 阈值时跳过该账号的计费模型
@@ -681,6 +712,7 @@ class TenantTokenManager {
             if (!this._isAllowed(i, allowedSet)) continue;
             if (this.disabledIndexes.includes(i)) continue;
             if (this.isTokenExpired(this.credentials[i].data)) continue;
+            if (this.isAccountRestricted(i)) continue;
             if (model && this.isModelCooled(i, model)) continue;
             if (isCredentialBlocked(this.credentials[i].data, model)) continue;
             const rec = this.rateLimitedIndexes.get(i);
@@ -733,6 +765,7 @@ class TenantTokenManager {
             this._isAllowed(this.currentIndex, allowedSet) &&
             !this.disabledIndexes.includes(this.currentIndex) &&
             !this.isRateLimited(this.currentIndex) &&
+            !this.isAccountRestricted(this.currentIndex) &&
             !this.isTokenExpired(this.credentials[this.currentIndex].data)
         ) {
             return this.credentials[this.currentIndex].data;
@@ -748,6 +781,7 @@ class TenantTokenManager {
                 this._isAllowed(i, allowedSet) &&
                 !this.disabledIndexes.includes(i) &&
                 !this.isRateLimited(i) &&
+                !this.isAccountRestricted(i) &&
                 !this.isTokenExpired(this.credentials[i].data)
             ) {
                 return this.credentials[i].data;
@@ -859,6 +893,57 @@ class TenantTokenManager {
             }
             this.sessionDeadFails = shifted;
         }
+
+        if (this.accountRestrictions.size > 0) {
+            const shifted = new Map();
+            for (const [key, val] of this.accountRestrictions) {
+                if (key === removedIndex) continue;
+                shifted.set(key > removedIndex ? key - 1 : key, val);
+            }
+            this.accountRestrictions = shifted;
+        }
+    }
+
+    /**
+     * 该凭证是否被账号级风控限制（11140）
+     * @param {number} index
+     * @returns {boolean}
+     */
+    isAccountRestricted(index) {
+        return this.accountRestrictions.has(index);
+    }
+
+    /**
+     * 标记账号级风控限制（11140 / request illegal）：硬禁用，需人工申诉后重置。
+     * 幂等；写入后若当前活跃号正是它，则顺延到下一个可用号并持久化。
+     * @param {number} index
+     * @param {string} [reason]
+     * @returns {boolean} 是否生效
+     */
+    markAccountRestricted(index, reason = 'account restricted') {
+        if (!Number.isInteger(index) || index < 0 || index >= this.credentials.length) return false;
+        const already = this.accountRestrictions.get(index);
+        if (already) return false;
+        this.accountRestrictions.set(index, {reason: String(reason).slice(0, 300), at: Date.now()});
+        if (this.currentIndex === index) {
+            this.currentIndex = this._firstAvailableInOrder();
+        }
+        this.saveState();
+        const filename = basename(this.credentials[index].filePath);
+        logger.warn(`Credential #${index} (${filename}) 被上游风控限制（11140），已硬禁用: ${reason}`);
+        return true;
+    }
+
+    /**
+     * 手动解除账号级风控限制（申诉成功后由面板/接口调用）
+     * @param {number} index
+     * @returns {boolean}
+     */
+    clearAccountRestriction(index) {
+        if (!Number.isInteger(index)) return false;
+        if (!this.accountRestrictions.delete(index)) return false;
+        this.saveState();
+        return true;
     }
 
     /**
@@ -1252,6 +1337,8 @@ class TenantTokenManager {
         }
 
         const wasRateLimited = this.rateLimitedIndexes.has(index);
+        const wasAccountRestricted = this.accountRestrictions.has(index);
+        this.accountRestrictions.delete(index);
         this.rateLimitedIndexes.delete(index);
         this.failureStreaks.delete(index);
         this.softStreaks.delete(index);
@@ -1274,9 +1361,9 @@ class TenantTokenManager {
         this.saveState();
 
         logger.info(
-            `Credential #${index} 状态已重置 (限速=${wasRateLimited}, 禁用=${wasDisabled})`
+            `Credential #${index} 状态已重置 (限速=${wasRateLimited}, 禁用=${wasDisabled}, 风控限制=${wasAccountRestricted})`
         );
-        return {ok: true, wasRateLimited, wasDisabled};
+        return {ok: true, wasRateLimited, wasDisabled, wasAccountRestricted};
     }
 
     /**
@@ -1500,6 +1587,7 @@ class TenantTokenManager {
         for (let i = 0; i < this.credentials.length; i++) {
             if (this.disabledIndexes.includes(i)) continue;
             if (this.isRateLimited(i)) continue;
+            if (this.isAccountRestricted(i)) continue;
             if (this.isTokenExpired(this.credentials[i].data)) continue;
             if (i === this.currentIndex) {
                 activeIndex = i;
@@ -1515,6 +1603,7 @@ class TenantTokenManager {
                 if (i < 0) continue;
                 if (this.disabledIndexes.includes(i)) continue;
                 if (this.isRateLimited(i)) continue;
+                if (this.isAccountRestricted(i)) continue;
                 if (this.isTokenExpired(this.credentials[i].data)) continue;
                 activeIndex = i;
                 break;
@@ -1565,10 +1654,14 @@ class TenantTokenManager {
             const rateLimitRemainingMs = cooldown ? Math.max(0, cooldown.expiry - Date.now()) : 0;
             const rateLimitReason = cooldown ? cooldown.reason : null;
 
-            // 不可路由原因（优先级：域名废弃 > 禁用 > 冷却 > 过期），null 表示可路由
+            const restriction = this.accountRestrictions.get(index) || null;
+            const isAccountRestricted = restriction !== null;
+
+            // 不可路由原因（优先级：域名废弃 > 禁用 > 风控限制 > 冷却 > 过期），null 表示可路由
             let unroutableReason = null;
             if (isDomainBlocked) unroutableReason = 'domain-blocked';
             else if (isDisabled) unroutableReason = 'disabled';
+            else if (isAccountRestricted) unroutableReason = 'account-restricted';
             else if (isRateLimited) unroutableReason = 'rate-limited';
             else if (isExpired) unroutableReason = 'expired';
 
@@ -1617,6 +1710,9 @@ class TenantTokenManager {
                 rateLimitRemainingMs,
                 rateLimitRemainingStr: isRateLimited ? formatDuration(rateLimitRemainingMs) : '—',
                 rateLimitReason,
+                isAccountRestricted,
+                accountRestrictedReason: restriction?.reason || null,
+                accountRestrictedAt: restriction?.at || null,
                 modelCooldowns,
                 failureStreak,
                 // 软降级：窗口内连续限流达阈值后临时排到队尾（面板展示）
@@ -1639,7 +1735,9 @@ class TenantTokenManager {
                 baseUrl: getCodebuddyBaseUrl(data.base_url),
                 enterpriseId: data.enterprise_id || '',
                 enterpriseName: data.enterprise_name || '',
-                departmentInfo: data.department_info || ''
+                departmentInfo: data.department_info || '',
+                // 出口信息（脱敏，隐藏代理账号密码），面板据此展示账号隔离状态
+                egress: describeProxyForLog(resolveProxyForCredential({...data, filename}))
             };
         });
 
@@ -1661,8 +1759,17 @@ class TenantTokenManager {
             rateLimitedCount: this.rateLimitedIndexes.size,
             modelCooldownCount: this.modelCooldowns.size,
             softDemotedCount: this.softDemoted.size,
+            accountRestrictedCount: this.accountRestrictions.size,
             priorityOrderEnabled: this.priorityOrder.length > 0
         };
+    }
+
+    /**
+     * 出口隔离审计（供面板/启动日志展示）：找出共用同一出口的账号
+     * @returns {{total:number, isolated:number, sharedGroups:Array<{egress:string, accounts:string[]}>, groups:Object<string,string[]>}}
+     */
+    getEgressAudit() {
+        return auditEgressIsolation(this.credentials.map((c) => c.data));
     }
 
     /**

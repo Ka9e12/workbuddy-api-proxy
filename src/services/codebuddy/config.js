@@ -248,30 +248,61 @@ function detectRuntime() {
     return 'unknown';
 }
 
-// CodeBuddy CLI 版本号（用于 User-Agent 和 X-IDE-Version）
-// 优先从环境变量读取，否则尝试从本地安装的 CodeBuddy CLI 获取
-export const CODEBUDDY_CLI_VERSION = (() => {
+// 本地安装的 CodeBuddy CLI 版本（只读一次；读不到返回空串）
+const LOCAL_CLI_VERSION = (() => {
     try {
         const pkg = JSON.parse(
             readFileSync(join(process.cwd(), 'node_modules/@tencent-ai/codebuddy-code/package.json'), 'utf8')
         );
-        if (pkg.version) return pkg.version;
+        if (pkg.version) return String(pkg.version).trim();
     } catch {
         /* ignore */
     }
-    return '2.93.1';
+    return '';
 })();
 
-// OpenAI SDK 版本号（从 CodeBuddy CLI 依赖中读取）
-const OPENAI_SDK_VERSION = (() => {
+const FALLBACK_CLI_VERSION = '2.93.1';
+
+/**
+ * 解析 CodeBuddy CLI 版本号（用于 User-Agent 和 X-IDE-Version）
+ *
+ * 优先级：环境变量 CODEBUDDY_CLI_VERSION（显式指定，用于对齐本机官方客户端版本）
+ * → 本地安装的 @tencent-ai/codebuddy-code 包版本 → 兜底常量。
+ * 运行时读取环境变量，便于测试与热更新，不必重启进程。
+ * @returns {string}
+ */
+export function resolveCliVersion() {
+    const fromEnv = String(process.env.CODEBUDDY_CLI_VERSION || '').trim();
+    if (fromEnv) return fromEnv;
+    if (LOCAL_CLI_VERSION) return LOCAL_CLI_VERSION;
+    return FALLBACK_CLI_VERSION;
+}
+
+// 兼容旧引用：模块加载时的解析结果
+export const CODEBUDDY_CLI_VERSION = resolveCliVersion();
+
+// 本地 OpenAI SDK 版本（只读一次）
+const LOCAL_OPENAI_SDK_VERSION = (() => {
     try {
         const pkg = JSON.parse(readFileSync(join(process.cwd(), 'node_modules/openai/package.json'), 'utf8'));
-        if (pkg.version) return pkg.version;
+        if (pkg.version) return String(pkg.version).trim();
     } catch {
         /* ignore */
     }
-    return '6.25.0';
+    return '';
 })();
+
+/**
+ * 解析 OpenAI SDK 版本号（x-stainless-package-version）
+ * 优先级：环境变量 CODEBUDDY_OPENAI_SDK_VERSION → 本地 node_modules/openai → 兜底常量
+ * @returns {string}
+ */
+export function resolveOpenAiSdkVersion() {
+    const fromEnv = String(process.env.CODEBUDDY_OPENAI_SDK_VERSION || '').trim();
+    if (fromEnv) return fromEnv;
+    if (LOCAL_OPENAI_SDK_VERSION) return LOCAL_OPENAI_SDK_VERSION;
+    return '6.25.0';
+}
 
 /**
  * 生成 CodeBuddy 请求头
@@ -298,12 +329,14 @@ export function codebuddyHeaders(bearerToken, options = {}) {
         enterpriseId,
         departmentInfo,
         domain,
-        baseUrl
+        baseUrl,
+        deviceHeaders
     } = options;
 
     const resolvedBaseUrl = getCodebuddyBaseUrl(baseUrl);
     const host = new URL(resolvedBaseUrl).host;
     const personal = isPersonalHost(host);
+    const cliVersion = resolveCliVersion();
 
     const headers = {
         Host: host,
@@ -313,17 +346,17 @@ export function codebuddyHeaders(bearerToken, options = {}) {
         'x-stainless-arch': normalizeArch(process.arch ?? 'unknown'),
         'x-stainless-lang': 'js',
         'x-stainless-os': normalizePlatform(process.platform ?? 'unknown'),
-        'x-stainless-package-version': OPENAI_SDK_VERSION,
+        'x-stainless-package-version': resolveOpenAiSdkVersion(),
         'x-stainless-retry-count': '0',
         'x-stainless-runtime': detectRuntime(),
         'x-stainless-runtime-version': process.version ?? 'unknown',
         'X-Agent-Intent': 'craft',
         'X-IDE-Type': 'CLI',
         'X-IDE-Name': 'CLI',
-        'X-IDE-Version': CODEBUDDY_CLI_VERSION,
+        'X-IDE-Version': cliVersion,
         Authorization: `Bearer ${bearerToken}`,
         'X-Domain': domain || host,
-        'User-Agent': `CLI/${CODEBUDDY_CLI_VERSION} CodeBuddy/${CODEBUDDY_CLI_VERSION}`,
+        'User-Agent': `CLI/${cliVersion} CodeBuddy/${cliVersion}`,
         'X-Product': 'SaaS',
         'X-User-Id': userId
     };
@@ -350,6 +383,14 @@ export function codebuddyHeaders(bearerToken, options = {}) {
     }
     if (requestId) {
         headers['X-Request-ID'] = requestId;
+    }
+
+    // 设备身份头（可选）：仅在显式启用设备身份模式时由调用方传入；
+    // 默认不添加，避免给 CLI 身份引入官方 CLI 包中不存在的头形成新的指纹差异。
+    if (deviceHeaders && typeof deviceHeaders === 'object') {
+        for (const [key, value] of Object.entries(deviceHeaders)) {
+            if (value !== undefined && value !== null && value !== '') headers[key] = value;
+        }
     }
 
     return headers;

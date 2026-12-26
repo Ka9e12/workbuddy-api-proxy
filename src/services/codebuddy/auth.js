@@ -4,7 +4,7 @@
  */
 
 import {credentialStore} from './credential-store.js';
-import {isUpstreamBusyCode, isWafBlockCode} from './api.js';
+import {isUpstreamBusyCode, isWafBlockCode, isAccountRestrictedCode} from './api.js';
 import {isNetworkError} from '../../utils/http-client.js';
 import {extractResetAt} from './reset-time.js';
 import logger from '../../utils/logger.js';
@@ -81,6 +81,14 @@ export function noteUpstreamFailure(error, credIndex, model) {
     // 通常因为短时间内请求过密。同样不按账号故障处理。
     if (isWafBlockCode(code)) {
         logger.warn(`[CodeBuddy] 上游渠道校验拦截（code 11128），不冷却账号 #${credIndex}`);
+        return;
+    }
+    // 账号级风控限制（11140 / request illegal）：账号已被上游封锁，重新登录无效。
+    // 必须硬禁用并持久化原因，不能再按普通账号轮换反复重撞；其余账号由路由层换号继续。
+    if (isAccountRestrictedCode(code)) {
+        const reason = collectErrorText(error).slice(0, 300) || 'account restricted';
+        tm.markAccountRestricted(credIndex, reason);
+        logger.warn(`[CodeBuddy] 账号 #${credIndex} 命中 11140 风控限制，已禁用并等待人工申诉: ${reason}`);
         return;
     }
     // 网络/链路层失败：连接被重置、首内容前断流、超时。

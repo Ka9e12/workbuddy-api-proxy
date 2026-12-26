@@ -252,3 +252,20 @@ test('checkinAllDomestic：国际站今日已签则跳过，不调用签到也�
         writeFileSync(stateFile, backup);
     }
 });
+
+test('performIntlDaily：11140 命中后把凭证管理器里的对应账号硬禁用', async () => {
+    const {writeFileSync} = await import('node:fs');
+    await withMock(statusRoutes({
+        'POST /v2/billing/meter/daily-checkin': () => ({status: 403, body: {code: 11140, msg: 'request illegal'}})
+    }), async ({origin, dir}) => {
+        const cred = intlCred(origin, 'u-restricted');
+        writeFileSync(join(dir, 'credentials', 'r.json'), JSON.stringify(cred));
+        const tm = new TenantTokenManager(dir);
+        credentialStore.tokenManager = tm;
+        const r = await performIntlDaily(cred);
+        assert.equal(r.risk, 'restricted');
+        assert.equal(tm.isAccountRestricted(0), true);
+        assert.match(tm.accountRestrictions.get(0).reason, /11140|受限/);
+    });
+});
+

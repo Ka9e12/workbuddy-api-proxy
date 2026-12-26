@@ -13,7 +13,7 @@ import {credentialStore} from './services/codebuddy/credential-store.js';
 import {checkinOnStartup, queryCredits, getStartupCheckinConfig, recordScheduleRun, getBillableCredentials} from './services/codebuddy/billing.js';
 import {runGrowthDaily, getGrowthCredentials} from './services/codebuddy/growth.js';
 import {getModelPricing, pickCredentialPerRealm as pickRealmCredentials, realmKeyOf} from './services/codebuddy/api.js';
-import {VENDOR_META, VENDOR_ORDER} from './services/codebuddy/config.js';
+import {VENDOR_META, VENDOR_ORDER, resolveCliVersion} from './services/codebuddy/config.js';
 import {initGatewayAuth, isAdminAuthEnabled, isGatewayAuthEnabled} from './services/gateway/auth.js';
 import {intEnv} from './utils/env.js';
 import {formatTokenCount} from './utils/helpers.js';
@@ -135,6 +135,26 @@ function initializeCodebuddy() {
     if (hasCredentials) {
         const tm = credentialStore.getTokenManager();
         const info = tm.getCurrentCredentialInfo();
+
+        // 启动时打印出口隔离审计与当前客户端版本：账号共用出口是 11140 连坐的首要嫌疑，
+        // 版本过旧会被上游标记为异常客户端，这两项在启动日志里直接可见。
+        try {
+            const audit = tm.getEgressAudit();
+            const cliVer = resolveCliVersion();
+            logger.info(`[CodeBuddy] 客户端版本: CLI/${cliVer}（来源：CODEBUDDY_CLI_VERSION / 本地包 / 兜底）`);
+            if (audit.sharedGroups.length > 0) {
+                const shared = audit.total - audit.isolated;
+                logger.warn(
+                    `[CodeBuddy] 出口隔离审计: ${audit.total} 个账号中 ${shared} 个与其他账号共用同一出口（${audit.sharedGroups.length} 组）；` +
+                        `上游风控会按出口连坐，建议配置 CODEBUDDY_ACCOUNT_PROXIES 或凭证 proxy_url。` +
+                        `分组: ${audit.sharedGroups.map((g) => `${g.egress}←${g.accounts.join('/')}`).join('; ')}`
+                );
+            } else if (audit.total > 0) {
+                logger.info(`[CodeBuddy] 出口隔离审计: ${audit.total} 个账号均绑定独立出口`);
+            }
+        } catch (err) {
+            logger.debug(`[CodeBuddy] 出口隔离审计失败: ${err.message}`);
+        }
 
         // 启动时签到与成长日常（默认开启，面板可关闭），异步执行不阻塞服务启动
         runDailyAutomation('startup');

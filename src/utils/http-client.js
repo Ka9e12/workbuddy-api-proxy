@@ -194,7 +194,11 @@ export function request(url, options = {}) {
         if (options.agent) {
             agent = options.agent;
         } else {
-            const proxyUrl = options.proxyUrl || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.https_proxy || process.env.http_proxy;
+            // proxyUrl === null 表示该账号显式强制直连（账号级代理配置里的 "direct"），
+            // 不能回退到全局 HTTPS_PROXY；undefined 才回退到全局代理/直连。
+            const proxyUrl = options.proxyUrl !== undefined
+                ? options.proxyUrl
+                : (process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.https_proxy || process.env.http_proxy);
             if (proxyUrl) {
                 agent = getProxyAgent(proxyUrl, isHttps, rejectUnauthorized);
                 if (!agent) {

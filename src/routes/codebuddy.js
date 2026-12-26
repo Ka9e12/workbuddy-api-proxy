@@ -10,7 +10,8 @@ import {
     CodeBuddyApiError,
     upstreamErrorStatus,
     buildGatewayHint,
-    realmKeyOf
+    realmKeyOf,
+    isAccountRestrictedCode
 } from '../services/codebuddy/api.js';
 import {anthropicToOpenAI, openAIToAnthropic, ClaudeStreamState, SSEWriter} from '../services/codebuddy/translator.js';
 import {
@@ -177,6 +178,8 @@ function handleUpstreamRateLimit(error, credIndex, model) {
  */
 function recordModelPermission(credIndex, model, error) {
     if (!Number.isInteger(credIndex) || credIndex < 0 || !model) return;
+    // 11140 是账号级风控封锁，不是「这个模型不可用」；不能把账号问题记到模型头上
+    if (error instanceof CodeBuddyApiError && isAccountRestrictedCode(error.code)) return;
     const tm = credentialStore.getTokenManager();
     const entry = tm.credentials[credIndex];
     if (!entry?.filePath) return;
@@ -365,6 +368,7 @@ function countUsableCredentials(req, model) {
         if (allowedSet !== null && !allowedSet.has(filename)) continue;
         if (tm.disabledIndexes.includes(i)) continue;
         if (tm.isRateLimited(i)) continue;
+        if (tm.isAccountRestricted(i)) continue;
         if (model && tm.isModelCooled(i, model)) continue;
         if (tm.isTokenExpired(entry.data)) continue;
         if (isCredentialBlocked(entry.data, model)) continue;
@@ -396,6 +400,7 @@ function hasOtherSiteCredential(req, model, excludeIndexes = [], failedSite = ''
         if (allowedSet !== null && !allowedSet.has(filename)) continue;
         if (tm.disabledIndexes.includes(i)) continue;
         if (tm.isRateLimited(i)) continue;
+        if (tm.isAccountRestricted(i)) continue;
         if (model && tm.isModelCooled(i, model)) continue;
         if (tm.isTokenExpired(entry.data)) continue;
         if (isCredentialBlocked(entry.data, model)) continue;
@@ -429,6 +434,7 @@ function resolveAggregateCandidate(req, candidate) {
     const entry = tm.credentials[index];
     if (tm.disabledIndexes.includes(index)) return null;
     if (tm.isRateLimited(index)) return null;
+    if (tm.isAccountRestricted(index)) return null;
     if (tm.isModelCooled(index, model)) return null;
     if (tm.isTokenExpired(entry.data)) return null;
     if (isCredentialBlocked(entry.data, model)) return null;

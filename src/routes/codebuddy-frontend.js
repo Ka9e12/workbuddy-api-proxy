@@ -28,7 +28,7 @@ import {
     deleteGatewayApiKey,
     regenerateApiKey
 } from '../services/gateway/auth.js';
-import {getCodebuddyBaseUrl, getCodebuddyBaseUrlOptions, getEnterpriseBaseUrls, BLOCKED_DOMAINS, isPersonalHost, CODEBUDDY_CLI_VERSION, VENDOR_META, VENDOR_ORDER} from '../services/codebuddy/config.js';
+import {getCodebuddyBaseUrl, getCodebuddyBaseUrlOptions, getEnterpriseBaseUrls, BLOCKED_DOMAINS, isPersonalHost, resolveCliVersion, VENDOR_META, VENDOR_ORDER} from '../services/codebuddy/config.js';
 import {gatherAllStats, broadcast, isClusterMode, getCurrentPort} from '../utils/cluster-broadcaster.js';
 import {getRecommendedBaseUrl, getLanBaseUrl} from '../utils/access-host.js';
 import {getRoutingConfig, setRoutingConfig, isAggregateEnabled, getAggregateModel} from '../services/codebuddy/routing-config.js';
@@ -117,7 +117,7 @@ function getAuthStartHeaders(customUrl) {
         'X-No-User-Id': 'true',
         'X-No-Enterprise-Id': 'true',
         'X-No-Department-Info': 'true',
-        'User-Agent': `CLI/${CODEBUDDY_CLI_VERSION} CodeBuddy/${CODEBUDDY_CLI_VERSION}`,
+        'User-Agent': `CLI/${resolveCliVersion()} CodeBuddy/${resolveCliVersion()}`,
         'X-Product': 'SaaS',
         'X-Request-ID': requestId
     };
@@ -146,7 +146,7 @@ function getAuthPollHeaders(customUrl) {
         'X-No-Enterprise-Id': 'true',
         'X-No-Department-Info': 'true',
         'X-Domain': host,
-        'User-Agent': `CLI/${CODEBUDDY_CLI_VERSION} CodeBuddy/${CODEBUDDY_CLI_VERSION}`,
+        'User-Agent': `CLI/${resolveCliVersion()} CodeBuddy/${resolveCliVersion()}`,
         'X-Product': 'SaaS'
     };
 }
@@ -406,6 +406,8 @@ async function handleRoutingCandidates(req, res) {
             baseUrl,
             realm,
             disabled: tm.disabledIndexes.includes(index),
+            accountRestricted: tm.isAccountRestricted(index),
+            accountRestrictedReason: tm.accountRestrictions.get(index)?.reason || null,
             models: [],
             error: null
         };
@@ -841,7 +843,14 @@ function handleCredentials(req, res, action) {
         switch (action) {
             case 'list': {
                 const credentials = manager.getCredentialsInfo();
-                sendJson(res, 200, {credentials});
+                // 出口隔离审计：前端可据此提示哪些账号共用同一出口
+                let egressAudit = null;
+                try {
+                    egressAudit = manager.getEgressAudit();
+                } catch {
+                    /* 审计失败不影响凭证列表 */
+                }
+                sendJson(res, 200, {credentials, egressAudit});
                 break;
             }
             case 'delete': {
@@ -938,6 +947,7 @@ function handleCredentials(req, res, action) {
                         // 通知其他 worker 同步清除该 index 的冷却
                         broadcast('codebuddy-ratelimit-reset', {index, clearDisabled: clearDisabled === true}).catch(() => {});
                         const parts = [];
+                        if (result.wasAccountRestricted) parts.push('风控限制');
                         if (result.wasRateLimited) parts.push('冷却');
                         if (result.wasDisabled) parts.push('禁用');
                         const message = parts.length > 0
@@ -947,6 +957,7 @@ function handleCredentials(req, res, action) {
                             message,
                             reset: result.wasRateLimited,
                             wasDisabled: result.wasDisabled,
+                            wasAccountRestricted: result.wasAccountRestricted,
                             broadcasted: true
                         });
                     } catch (error) {
@@ -1168,7 +1179,7 @@ async function handleAuthPoll(req, res) {
                             'X-No-Enterprise-Id': 'true',
                             'X-No-Department-Info': 'true',
                             'X-Requested-With': 'XMLHttpRequest',
-                            'User-Agent': `CLI/${CODEBUDDY_CLI_VERSION} CodeBuddy/${CODEBUDDY_CLI_VERSION}`
+                            'User-Agent': `CLI/${resolveCliVersion()} CodeBuddy/${resolveCliVersion()}`
                         }
                     });
                     if (accountResp.ok) {

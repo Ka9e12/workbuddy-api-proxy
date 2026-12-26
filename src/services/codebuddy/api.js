@@ -20,6 +20,9 @@ import {
 import {pruneOrphanToolMessages} from './tool-pairing.js';
 import {backfillReasoningContent} from './reasoning-backfill.js';
 import {refreshCredentialSession, REFRESH_VERDICT} from './token-refresh.js';
+import {resolveProxyForCredential} from './account-proxy.js';
+import {deviceIdentityHeaders} from './device-identity.js';
+import {requestPacer, pacingKeyForCredential} from './request-pacing.js';
 import {
     getCodebuddyApiUrl,
     codebuddyHeaders,
@@ -122,6 +125,9 @@ export function upstreamErrorStatus(err) {
         // 6021 / 11128 都不是"这个账号不行了"，而是上游侧暂时拒绝服务。
         // 用 503 而不是 429：429 会让客户端认为要换凭证/等很久，503 才是"稍后重试"。
         if (isUpstreamBusyCode(err.code) || isWafBlockCode(err.code)) return 503;
+        // 11140：账号被风控限制（request illegal / 账号存在异常行为），是账号级封锁。
+        // 保留 403 语义：重试同一账号无效，需要人工申诉；路由层已把该账号禁用并尝试切换其它账号。
+        if (isAccountRestrictedCode(err.code)) return 403;
         if (err.status === 429) return 429;
         return 502;
     }
@@ -143,6 +149,21 @@ export const UPSTREAM_BUSY_CODE = 6021;
 
 /** 国际版 WAF 拒绝请求（渠道校验失败/被拦截，通常是短时高频触发） */
 export const WAF_BLOCK_CODE = 11128;
+
+/** 账号被风控限制（request illegal / 账号存在异常行为），账号级封锁，需人工申诉 */
+export const ACCOUNT_RESTRICTED_CODE = 11140;
+
+/**
+ * 是否为"账号被风控限制"业务码（11140）
+ *
+ * 与 11128（WAF 渠道校验）不同：11140 是账号级封锁，官方客户端同样 403，
+ * 重新登录无效，继续用同一账号请求只会加重风险。命中后应禁用该账号并切换其它账号。
+ * @param {number|string|null} code
+ * @returns {boolean}
+ */
+export function isAccountRestrictedCode(code) {
+    return code === ACCOUNT_RESTRICTED_CODE || code === String(ACCOUNT_RESTRICTED_CODE);
+}
 
 /**
  * 是否为"渠道级排队"业务码
@@ -186,6 +207,9 @@ export function buildGatewayHint(err, model) {
         }
         if (isWafBlockCode(err.code)) {
             return '上游判定请求不是官方客户端发出（code 11128），通常是短时间请求过于密集触发的临时拦截。稍等几分钟再试，期间频繁重试会延长封锁；本次未把这归为账号限流';
+        }
+        if (isAccountRestrictedCode(err.code)) {
+            return '上游风控限制（code 11140，request illegal / 账号存在异常行为）：这是账号级封锁，重新登录无效，已禁用该账号并尝试切换其它可用账号；如需恢复请在官方客户端申诉';
         }
         if (err.status === 402) {
             return '上游返回 402（余额可能不足），该凭证已进入冷却，后续请求会自动切换到其他凭证';
@@ -482,13 +506,15 @@ async function fetchUpstreamRawModels(credential, {timeout = 8000} = {}) {
         enterpriseId: credential.enterprise_id,
         departmentInfo: credential.department_info,
         domain: credential.domain,
-        baseUrl
+        baseUrl,
+        deviceHeaders: deviceIdentityHeaders(credential)
     });
 
     const response = await request(`${baseUrl}/v3/config`, {
         method: 'GET',
         headers,
-        timeout
+        timeout,
+        proxyUrl: resolveProxyForCredential(credential)
     });
 
     if (response.status !== 200) {
@@ -760,7 +786,8 @@ export async function createChatCompletions(payload, options = {}) {
         enterpriseId,
         departmentInfo,
         domain,
-        baseUrl
+        baseUrl,
+        deviceHeaders: deviceIdentityHeaders(credential)
     });
 
     // 确保 stream 为 true（CodeBuddy 只支持流式请求）
@@ -882,8 +909,12 @@ export async function createChatCompletions(payload, options = {}) {
         }
     }
 
-    const send = (body) =>
-        request(url, {
+    const send = async (body) => {
+        // 使用侧风控防护：同一账号的请求按最小间隔排队，大请求额外留出间隔。
+        // 只等待、不换号，避免打断上游按账号存放的前缀缓存。
+        const bodyBytes = Buffer.byteLength(body || '', 'utf8');
+        await requestPacer.acquire(pacingKeyForCredential(credential), {bytes: bodyBytes});
+        return request(url, {
             method: 'POST',
             headers,
             body,
@@ -892,8 +923,11 @@ export async function createChatCompletions(payload, options = {}) {
             timeout: options.timeout ?? connectTimeoutMs(),
             // CodeBuddy 只支持流式；reasoning 模型可能长时间只吐 thinking token。
             // 用较宽的流空闲阈值（默认 300s）避免误杀"深思考"，同时保证真正卡死的流会被中断。
-            idleTimeout: options.idleTimeout ?? idleTimeoutMs()
+            idleTimeout: options.idleTimeout ?? idleTimeoutMs(),
+            // 按账号绑定出口：未配置账号代理时为 undefined，回退到全局 HTTPS_PROXY/直连
+            proxyUrl: resolveProxyForCredential(credential)
         });
+    };
 
     let response = await send(JSON.stringify(normalizedBody));
 

@@ -15,7 +15,7 @@
  */
 
 import {isNetworkError} from '../../utils/http-client.js';
-import {isUpstreamBusyCode, isWafBlockCode} from './api.js';
+import {isUpstreamBusyCode, isWafBlockCode, isAccountRestrictedCode} from './api.js';
 
 /** 默认最多尝试几次（含首次）。2 = 首次失败后给一次换号机会 */
 export const DEFAULT_MAX_ATTEMPTS = 2;
@@ -73,6 +73,9 @@ export function shouldFailover(error, context = {}) {
 
     // WAF 拦截：只有池子里存在其它站点的可用号时才值得换
     if (isWafBlockCode(code)) return context?.otherSiteAvailable !== false;
+
+    // 账号级风控限制（11140）：该账号已被封锁，换号直接有效（调用方会先禁用受限账号再选下一个）
+    if (isAccountRestrictedCode(code)) return true;
 
     // 请求体不合法：不是账号的问题
     if (status === 400) return false;

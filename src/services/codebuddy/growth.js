@@ -29,6 +29,8 @@ import logger from '../../utils/logger.js';
 import {request, readBody} from '../../utils/http-client.js';
 import {randomUUID} from 'crypto';
 import {credentialStore} from './credential-store.js';
+import {resolveProxyForCredential} from './account-proxy.js';
+import {resolveCliVersion} from './config.js';
 
 // 成长中心基址（与计费接口不同域）。可用环境变量覆盖以便测试。
 const GROWTH_BASE = process.env.CODEBUDDY_GROWTH_BASE || 'https://copilot.tencent.com/activity/growth/';
@@ -66,7 +68,7 @@ function growthHeaders(credential) {
         'X-Domain': credential.domain || 'copilot.tencent.com',
         'X-Product': 'SaaS',
         'X-Requested-With': 'XMLHttpRequest',
-        'User-Agent': 'CLI/2.95.1'
+        'User-Agent': `CLI/${resolveCliVersion()}`
     };
 }
 
@@ -87,7 +89,8 @@ async function callGrowth(credential, path, {method = 'GET', body, retryOnNetwor
             method,
             headers: growthHeaders(credential),
             ...(body ? {body: JSON.stringify(body)} : {}),
-            timeout: GROWTH_TIMEOUT
+            timeout: GROWTH_TIMEOUT,
+            proxyUrl: resolveProxyForCredential(credential)
         });
         const raw = await readBody(resp.body);
         let json;
