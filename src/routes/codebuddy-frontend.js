@@ -865,8 +865,17 @@ function handleCredentials(req, res, action) {
                             sendJson(res, 400, {error: 'index is required'});
                             return;
                         }
+                        // 删除前取出文件名：凭证删除后同步清掉它的 24h flash 窗口/上游 quota 窗口残留，避免面板幽灵卡
+                        const removedFilename = String(manager.credentials?.[index]?.filePath || '').split(/[\\/]/).pop();
                         const success = manager.deleteCredential(index);
                         if (success) {
+                            if (removedFilename) {
+                                try {
+                                    credentialStore.purgeAccountWindows([removedFilename]);
+                                } catch (purgeErr) {
+                                    logger.warn(`[CodeBuddy] 清理已删除账号的窗口残留失败: ${purgeErr.message}`);
+                                }
+                            }
                             sendJson(res, 200, {message: '凭证删除成功'});
                         } else {
                             sendJson(res, 400, {error: '删除失败，无效的索引'});
@@ -1510,7 +1519,7 @@ export async function routeCodebuddyFrontend(req, res) {
             const enabled = data.enabled === true;
             setStartupCheckinConfig(enabled);
             return sendJson(res, 200, {
-                message: enabled ? '已启用启动自动签到' : '已停用启动自动签到',
+                message: enabled ? '已启用自动签到与成长日常' : '已停用自动签到与成长日常',
                 startupCheckin: enabled
             });
         } catch (err) {

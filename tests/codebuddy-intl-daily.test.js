@@ -13,6 +13,7 @@ import {
     uidFromToken,
     isAccountRestricted,
     isUnapprovedChannel,
+    isCheckinBlocked,
     claimLabel,
     detectIntlActivity,
     claimIntlDaily,
@@ -75,7 +76,7 @@ async function withMock(routes, run) {
 
 function statusRoutes(overrides = {}) {
     return {
-        'POST /billing/meter/checkin-activity-status': () => ({code: 0, data: {active: true, today_checked_in: false}}),
+        'POST /v2/billing/meter/checkin-activity-status': () => ({code: 0, data: {active: true, today_checked_in: false}}),
         'POST /v2/billing/meter/daily-checkin': () => ({code: 0, data: {credit: 50}}),
         ...overrides
     };
@@ -112,6 +113,7 @@ test('detectIntlActivity 解析 active / today_checked_in / 未开放', async ()
         assert.deepEqual({available: st.available, active: st.active, checked: st.checked}, {available: true, active: true, checked: false});
     });
     await withMock(statusRoutes({
+        'POST /v2/billing/meter/checkin-activity-status': () => ({status: 404, body: {code: 404, msg: 'not found'}}),
         'POST /billing/meter/checkin-activity-status': () => ({status: 404, body: {code: 404, msg: 'not found'}})
     }), async ({origin}) => {
         const st = await detectIntlActivity(intlCred(origin));
@@ -160,13 +162,15 @@ test('performIntlDaily：活动开放未领取时只探测并领取，不代报�
 
 test('performIntlDaily：活动未开放时不领取，也不报活跃', async () => {
     await withMock(statusRoutes({
-        'POST /billing/meter/checkin-activity-status': () => ({status: 200, body: {code: 0, data: {active: false, today_checked_in: false}}})
+        'POST /v2/billing/meter/checkin-activity-status': () => ({status: 200, body: {code: 0, data: {active: false, today_checked_in: false}}})
     }), async ({origin, seen}) => {
         const r = await performIntlDaily(intlCred(origin));
         assert.equal(r.checked, false);
         assert.equal(r.claimOk, false);
         assert.equal(seen.some((s) => s.url === '/v2/billing/meter/daily-checkin'), false);
         assert.equal(r.message, '活动已关闭');
+        assert.equal(r.risk, 'not-open');
+        assert.equal(r.skipped, true);
         assert.equal(seen.some((s) => s.url === '/v2/report'), false);
     });
 });
@@ -269,3 +273,97 @@ test('performIntlDaily：11140 命中后把凭证管理器里的对应账号硬�
     });
 });
 
+test('签到专属风控 11140（check-in was blocked）不算账号级封锁', () => {
+    const blocked = {code: 11140, msg: 'This check-in was blocked for security reasons. Please try again later.'};
+    assert.equal(isCheckinBlocked(400, blocked), true);
+    assert.equal(isCheckinBlocked(400, 'This check-in was blocked for security reasons.'), true);
+    assert.equal(isCheckinBlocked(403, {code: 11140, msg: 'request illegal'}), false);
+    assert.equal(isAccountRestricted(400, blocked), false);
+    assert.equal(isAccountRestricted(403, {code: 11140, msg: 'request illegal'}), true);
+    assert.match(claimLabel(11140, ''), /账号仍可用/);
+});
+
+test('performIntlDaily：签到 11140 风控拦截不硬禁用账号，账号仍可路由', async () => {
+    const {writeFileSync} = await import('node:fs');
+    const blocked = {code: 11140, msg: 'This check-in was blocked for security reasons. Please try again later.'};
+    await withMock(statusRoutes({
+        'POST /v2/billing/meter/daily-checkin': () => ({status: 400, body: blocked})
+    }), async ({origin, dir, seen}) => {
+        const cred = intlCred(origin, 'u-checkin-blocked');
+        writeFileSync(join(dir, 'credentials', 'c.json'), JSON.stringify(cred));
+        const tm = new TenantTokenManager(dir);
+        credentialStore.tokenManager = tm;
+        const r = await performIntlDaily(cred);
+        assert.equal(r.checked, false);
+        assert.equal(r.claimOk, false);
+        assert.equal(r.risk, 'checkin-blocked');
+        assert.match(r.message, /安全风控|账号仍可用/);
+        assert.equal(tm.isAccountRestricted(0), false);
+        assert.equal(tm.accountRestrictions.size, 0);
+        assert.equal(seen.some((s) => s.url === '/v2/billing/meter/daily-checkin'), true);
+        const info = tm.getCredentialsInfo().find((c) => c.index === 0);
+        assert.equal(info.isAccountRestricted, false);
+        assert.notEqual(info.unroutableReason, 'account-restricted');
+        assert.equal(info.isRoutable, true);
+    });
+});
+
+test('claimIntlDaily：签到 11140 风控拦截返回可读失败文案，不抛账号级封锁', async () => {
+    const blocked = {code: 11140, msg: 'This check-in was blocked for security reasons. Please try again later.'};
+    await withMock(statusRoutes({
+        'POST /v2/billing/meter/daily-checkin': () => ({status: 400, body: blocked})
+    }), async ({origin}) => {
+        const r = await claimIntlDaily(intlCred(origin, 'u-claim-blocked'));
+        assert.equal(r.ok, false);
+        assert.equal(r.credit, 0);
+        assert.match(r.message, /安全风控|账号仍可用/);
+    });
+});
+
+test('detectIntlActivity：/v2 状态路径 404 时回退旧路径', async () => {
+    await withMock({
+        'POST /billing/meter/checkin-activity-status': () => ({code: 0, data: {active: true, today_checked_in: false}}),
+        'POST /v2/billing/meter/daily-checkin': () => ({code: 0, data: {credit: 25}})
+    }, async ({origin, seen}) => {
+        const st = await detectIntlActivity(intlCred(origin));
+        assert.equal(st.available, true);
+        assert.equal(st.active, true);
+        assert.ok(seen.some((s) => s.url === '/v2/billing/meter/checkin-activity-status'));
+        assert.ok(seen.some((s) => s.url === '/billing/meter/checkin-activity-status'), '应回退到旧路径');
+    });
+});
+
+test('claimIntlDaily：业务码 1001 视为今日已领、1002/1003 视为跳过', async () => {
+    for (const [code, re] of [[1001, /今日已领/], [1002, /不符合签到资格/], [1003, /活动已结束/]]) {
+        await withMock(statusRoutes({
+            'POST /v2/billing/meter/daily-checkin': () => ({status: 200, body: {code, msg: 'x'}})
+        }), async ({origin}) => {
+            const r = await claimIntlDaily(intlCred(origin));
+            if (code === 1001) {
+                assert.equal(r.ok, true);
+                assert.equal(r.message, '今日已领取');
+            } else {
+                assert.equal(r.ok, false);
+                assert.equal(r.skipped, true);
+                assert.match(r.message, re);
+            }
+        });
+    }
+});
+
+test('performIntlDaily：领取成功后二次确认失败不影响成功', async () => {
+    let statusCalls = 0;
+    await withMock(statusRoutes({
+        'POST /v2/billing/meter/checkin-activity-status': () => {
+            statusCalls++;
+            // 第一次探测开放未领；领取后的确认请求模拟失败（500），不应推翻成功结果
+            if (statusCalls === 1) return {code: 0, data: {active: true, today_checked_in: false}};
+            return {status: 500, body: {code: 500, msg: 'temporary'}};
+        }
+    }), async ({origin}) => {
+        const r = await performIntlDaily(intlCred(origin, 'u-confirm-fail'));
+        assert.equal(r.checked, true);
+        assert.equal(r.claimOk, true);
+        assert.equal(r.dailyCredit, 50);
+    });
+});
