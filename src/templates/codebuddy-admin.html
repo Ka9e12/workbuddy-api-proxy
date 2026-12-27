@@ -1276,12 +1276,10 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                 for (const [key, info] of Object.entries(credentialDisplayMap)) {
                     if (info && info.realm === 'intl') accountSet.add(key);
                 }
+                // 只展示仍存在的国际站凭证对应的卡片：已删除账号的历史窗口/冷却残留不再生成幽灵卡
                 const byAccount = quotaWindowsState && quotaWindowsState.intl && quotaWindowsState.intl.byAccount
                     ? quotaWindowsState.intl.byAccount
                     : {};
-                for (const key of Object.keys(byAccount)) accountSet.add(key);
-                for (const key of Object.keys(flashWindowsState || {})) accountSet.add(key);
-                for (const key of Object.keys(modelCooldownsState || {})) accountSet.add(key);
                 const accounts = Array.from(accountSet);
                 const sg = intlModelSeries ? intlModelSeries[FLASH_SG_MODEL_NAME] : null;
                 const sgInput = sumModelTokens(sg, 'input');
@@ -1712,7 +1710,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                                 <button class="btn btn-secondary btn-small" onclick="batchCheckin(this)">批量签到</button>
                             </div>
                         </div>
-                        <label class="billing-auto-checkin" title="默认开启：每次启动项目时自动签到并执行成长日常。取消勾选可关闭。">
+                        <label class="billing-auto-checkin" title="默认开启：每次启动项目时自动签到并执行成长日常（与官方 CLI 一致，仅启动时触发一次，不做后台定时重试）。取消勾选可关闭。">
                             <input type="checkbox" id="startupCheckinToggle" onchange="toggleStartupCheckin()"> 启动时自动签到与成长日常
                         </label>
                     </div>
@@ -2479,7 +2477,7 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                         : '';
 
                     el.innerHTML =
-                        '自动化：每次启动项目时自动完成签到与成长日常（最近一次：' + lastStartup + '）' +
+                        '自动化：每次启动项目时自动完成签到与成长日常（仅启动时触发一次，与官方 CLI 一致；最近一次启动：' + lastStartup + '）' +
                         (registered ? '　·　<strong style="color:var(--success-text);">已启用系统定时任务</strong>' : '') +
                         '<details style="margin-top:6px;">' +
                         '<summary style="cursor:pointer;color:var(--link-text);font-weight:500;">可选：不启动项目也定时执行（点击展开步骤）</summary>' +
@@ -3120,7 +3118,9 @@ header h1 { font-size: 18px; font-weight: 650; color: var(--text); }
                     });
                     const data = await response.json();
                     if (response.ok) {
-                        showToast(data.message || '签到完成');
+                        // 11140 签到风控、活动关闭等属于 200 但未签到成功的业务结果：按失败色提示，不再误报成功
+                        const ok = data.checked === true || data.claimOk === true;
+                        showToast(data.message || (ok ? '签到完成' : '签到失败'), ok ? 'success' : 'error');
                     } else {
                         showToast(data.error || '签到失败', 'error');
                     }

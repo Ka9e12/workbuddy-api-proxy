@@ -137,6 +137,27 @@ class CredentialStore {
         // Create token manager (uses baseDir, credentials subdirectory is created by TenantTokenManager)
         this.tokenManager = new TenantTokenManager(this.baseDir);
 
+        // 启动时清理已删除账号的窗口残留（例如凭证文件已被手动删除、旧版本删除时未清理），
+        // 避免历史 flash/quota 窗口继续留在磁盘并被统计/面板读到（无凭证时跳过，保持单测空目录语义）
+        try {
+            const active = this._activeCredentialFilenames();
+            if (active) {
+                const orphans = new Set();
+                for (const key of Object.keys(this._flashWindows || {})) {
+                    if (key !== DEFAULT_FLASH_ACCOUNT && !active.has(key)) orphans.add(key);
+                }
+                for (const accounts of Object.values(this._quotaWindows || {})) {
+                    if (!accounts || typeof accounts !== 'object') continue;
+                    for (const key of Object.keys(accounts)) {
+                        if (key !== DEFAULT_FLASH_ACCOUNT && !active.has(key)) orphans.add(key);
+                    }
+                }
+                if (orphans.size > 0) this.purgeAccountWindows([...orphans]);
+            }
+        } catch (err) {
+            logger.warn(`Failed to prune orphan account windows: ${err.message}`);
+        }
+
         // 周期落盘兜底：进程被 force kill / 异常退出时来不及走 shutdown flush，
         // 未达阈值的增量（flash 窗口、每日用量、上游 quota 窗口）会直接丢，统计被严重低估。
         // unref 不阻止进程退出；定时器只做脏检查，无增量时零开销。
@@ -569,6 +590,12 @@ class CredentialStore {
      * @param {number} [nowMs]
      * @returns {Object} {accountKey: {startAt, resetAt, usedTokens, limit, calls, expired}}
      */
+    _activeCredentialFilenames() {
+        const list = this.tokenManager?.credentials;
+        if (!Array.isArray(list) || list.length === 0) return null;
+        return new Set(list.map((e) => String(e?.filePath || '').split(/[\\/]/).pop()).filter(Boolean));
+    }
+
     getFlashWindows(nowMs = Date.now()) {
         this._flushFlashWindow();
         // 读盘取最新：其它 worker 可能刚把更大的累计值写进磁盘
@@ -577,8 +604,12 @@ class CredentialStore {
             const cur = this._flashWindows[key];
             if (!cur || win.startAt >= cur.startAt) this._flashWindows[key] = win;
         }
+        // 只输出仍存在的凭证对应的窗口：已删除账号的残留窗口不再出现在面板
+        // （没有凭证时（单测/空实例）不按活跃凭证过滤，保留原语义）
+        const active = this._activeCredentialFilenames();
         const out = {};
         for (const [key, win] of Object.entries(this._flashWindows || {})) {
+            if (active && key !== DEFAULT_FLASH_ACCOUNT && !active.has(key)) continue;
             out[key] = this._formatFlashWindow(win, nowMs);
         }
         return out;
@@ -680,6 +711,16 @@ class CredentialStore {
             const data = JSON.parse(readFileSync(this.quotaWindowsFile, 'utf8'));
             this._quotaWindows = CredentialStore._normalizeQuotaWindows(data);
         } catch {}
+    }
+
+    _readQuotaWindowsFromDisk() {
+        if (!existsSync(this.quotaWindowsFile)) return {};
+        try {
+            const data = JSON.parse(readFileSync(this.quotaWindowsFile, 'utf8'));
+            return CredentialStore._normalizeQuotaWindows(data);
+        } catch {
+            return {};
+        }
     }
 
     /**
@@ -789,11 +830,13 @@ class CredentialStore {
      */
     getQuotaWindows(nowMs = Date.now()) {
         this._flushQuotaWindows(nowMs);
+        const active = this._activeCredentialFilenames();
         const result = {};
         for (const [realmKey, accounts] of Object.entries(this._quotaWindows || {})) {
             if (!accounts || typeof accounts !== 'object') continue;
             for (const [accountKey, models] of Object.entries(accounts)) {
                 if (!models || typeof models !== 'object') continue;
+                if (active && !active.has(accountKey)) continue;
                 for (const [modelKey, win] of Object.entries(models)) {
                     if (!win || !(win.resetAt > nowMs)) continue;
                     const entry = {
@@ -817,6 +860,65 @@ class CredentialStore {
             }
         }
         return result;
+    }
+
+    /**
+     * 凭证被删除后清理该账号在内存/磁盘上的窗口残留（flash 24h 窗口与上游 quota 窗口）。
+     * 仅删窗口状态，不动每日用量历史（历史统计保留）与其它账号的数据。
+     * @param {string[]} filenames 被删除凭证的文件名
+     * @returns {number} 清理的条目数
+     */
+    purgeAccountWindows(filenames) {
+        const names = (Array.isArray(filenames) ? filenames : [filenames])
+            .map((n) => String(n || '').split(/[\\/]/).pop().trim())
+            .filter((n) => n && n !== DEFAULT_FLASH_ACCOUNT);
+        if (names.length === 0) return 0;
+        let removed = 0;
+        // flash：先 flush 已有增量，再删磁盘与内存/未落盘 pending，再落盘
+        this._flushFlashWindow();
+        const disk = this._readFlashWindowsFromDisk();
+        for (const name of names) {
+            for (const bucket of [disk, this._flashWindows, this._flashWindowsPending]) {
+                if (bucket && bucket[name]) {
+                    delete bucket[name];
+                    removed++;
+                }
+            }
+        }
+        if (removed > 0) {
+            writeJsonAtomic(this.flashWindowFile, {version: 2, windows: disk}, {spaces: 2, backup: true});
+            this._flashWindows = disk;
+            this._flashWindowsPending = {};
+            this._flashWindowDirty = 0;
+        }
+        // quota windows：flush 过期项后按账号删除
+        this._flushQuotaWindows();
+        const quotaDisk = this._readQuotaWindowsFromDisk();
+        let quotaRemoved = 0;
+        for (const accounts of Object.values(quotaDisk || {})) {
+            if (!accounts || typeof accounts !== 'object') continue;
+            for (const name of names) {
+                if (accounts[name]) {
+                    delete accounts[name];
+                    quotaRemoved++;
+                }
+            }
+        }
+        for (const accounts of Object.values(this._quotaWindows || {})) {
+            if (!accounts || typeof accounts !== 'object') continue;
+            for (const name of names) {
+                if (accounts[name]) {
+                    delete accounts[name];
+                    quotaRemoved++;
+                }
+            }
+        }
+        if (quotaRemoved > 0) {
+            writeJsonAtomic(this.quotaWindowsFile, {version: 2, windows: quotaDisk}, {spaces: 2, backup: true});
+            this._quotaWindowsDirty = 0;
+            this._quotaWindows = quotaDisk;
+        }
+        return removed + quotaRemoved;
     }
 
     getAvailableMonths() {

@@ -156,13 +156,24 @@ test('codebuddyHeaders 的 UA 与 X-IDE-Version 跟随运行时环境变量', ()
     });
 });
 
-test('intlApiHeaders 默认使用国际站夹具版本（WorkBuddy 5.5.2 / CLI 2.137.1）', () => {
+test('intlApiHeaders 默认使用国际站官方客户端形状（WorkBuddy 5.8.3 单段 UA）', () => {
     withEnv({CODEBUDDY_INTL_CLIENT_VERSION: undefined, CODEBUDDY_INTL_CLI_VERSION: undefined}, () => {
         const h = intl.intlApiHeaders({bearer_token: 't', user_id: 'u-1'});
-        assert.equal(h['X-IDE-Version'], '5.5.2');
-        assert.equal(h['User-Agent'], 'WorkBuddy/5.5.2 WorkBuddy AI/5.5.2 CLI/2.137.1');
+        assert.equal(h['X-IDE-Version'], '5.8.3');
+        // 对齐官方 WorkBuddy 客户端（byteat/workbuddy-global-checkin core.js）：
+        // UA 只有单段 WorkBuddy/<appVersion>，不再是三段式 WorkBuddy/... CLI/...
+        assert.equal(h['User-Agent'], 'WorkBuddy/5.8.3');
         assert.equal(h['X-IDE-Type'], 'WorkBuddy');
-        assert.equal(h['X-IDE-Name'], 'WorkBuddy AI');
+        assert.equal(h['X-IDE-Name'], 'WorkBuddy');
+        assert.equal(h['X-Product'], 'WorkBuddy');
+        assert.equal(h['X-Requested-With'], 'XMLHttpRequest');
+        assert.equal(h['X-CodeBuddy-Request'], '1');
+        assert.equal(h['X-Agent-Purpose'], 'conversation');
+        assert.equal(h['Accept-Language'], 'en-US');
+        // 不伪造设备令牌/会话 ID（官方客户端也不带这些）
+        assert.equal(h['X-Device-Token'], undefined);
+        assert.equal(h['X-Machine-ID'], undefined);
+        assert.equal(h['X-Session-ID'], undefined);
     });
 });
 
@@ -170,13 +181,13 @@ test('intlApiHeaders 支持环境变量与凭证字段覆盖版本，且与国�
     withEnv({CODEBUDDY_INTL_CLIENT_VERSION: '6.0.0', CODEBUDDY_INTL_CLI_VERSION: '3.0.0', CODEBUDDY_CLI_VERSION: '9.9.9'}, () => {
         const h = intl.intlApiHeaders({bearer_token: 't', user_id: 'u-1'});
         assert.equal(h['X-IDE-Version'], '6.0.0');
-        assert.equal(h['User-Agent'], 'WorkBuddy/6.0.0 WorkBuddy AI/6.0.0 CLI/3.0.0');
+        assert.equal(h['User-Agent'], 'WorkBuddy/6.0.0');
         // 国内 CLI 版本变量不应影响国际站身份
         assert.ok(!h['User-Agent'].includes('9.9.9'));
         // 凭证字段优先级最高
         const h2 = intl.intlApiHeaders({bearer_token: 't', user_id: 'u-1', intl_client_version: '6.1.0', intl_cli_version: '3.1.0'});
         assert.equal(h2['X-IDE-Version'], '6.1.0');
-        assert.equal(h2['User-Agent'], 'WorkBuddy/6.1.0 WorkBuddy AI/6.1.0 CLI/3.1.0');
+        assert.equal(h2['User-Agent'], 'WorkBuddy/6.1.0');
     });
 });
 

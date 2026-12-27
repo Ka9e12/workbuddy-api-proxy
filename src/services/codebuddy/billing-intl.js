@@ -2,12 +2,18 @@
  * CodeBuddy 国际站每日签到
  *
  * 国际站（www.workbuddy.ai / www.codebuddy.ai）的每日奖励只有签到领积分：
- * 1. POST /billing/meter/checkin-activity-status 探测活动是否开放、今日是否已领
+ * 1. POST /v2/billing/meter/checkin-activity-status 探测活动是否开放、今日是否已领
  * 2. POST /v2/billing/meter/daily-checkin 领取每日奖励（仅活动开放且今日未领时）
+ * 3. 领取成功后再查一次状态确认（跟进查询失败不影响成功结果）
  *
  * 不代报活跃（/v2/report、/v2/chat/completions、/console/as/conversations/ 均不调用），
  * 连登天数与当日活跃计数维持原样。活动未开放是正常状态。
  * 国内站逻辑仍在 billing.js，本模块只处理国际站。
+ *
+ * 请求形状参考开源实现（byteat/workbuddy-global-checkin 的抓包对齐 headers、
+ * L0NE-6/WorkBuddy-Daily 的版本策略）：对齐官方桌面端 5.8.x 的请求头与 /v2 路径。
+ * 注意：签到 11140（"This check-in was blocked for security reasons"）是签到动作
+ * 专属的服务端安全风控，官方客户端同样会被拦，不能当成账号级封锁去硬禁用账号。
  * @module services/codebuddy/billing-intl
  */
 
@@ -16,17 +22,16 @@ import logger from '../../utils/logger.js';
 import {resolveProxyForCredential} from './account-proxy.js';
 
 // 国际站（WorkBuddy AI）客户端版本：与国内 CodeBuddy CLI 是两套身份，不能共用 CODEBUDDY_CLI_VERSION。
-// 默认值来自抓包夹具（WorkBuddy 5.5.2 / CLI 2.137.1），只作为兜底；
-// 实际部署应通过环境变量或凭证字段对齐本机官方客户端版本，避免版本过旧被上游标记为异常客户端。
-export const DEFAULT_INTL_CLIENT_VERSION = '5.5.2';
+// 默认值对齐开源项目抓到的官方桌面端版本（byteat/workbuddy-global-checkin 使用的 WorkBuddy/5.8.3），
+// 旧夹具里的 5.5.2 已被多个项目证实容易被当成异常旧客户端；
+// 实际部署应通过环境变量或凭证字段对齐本机官方客户端版本。
+export const DEFAULT_INTL_CLIENT_VERSION = '5.8.3';
 export const DEFAULT_INTL_CLI_VERSION = '2.137.1';
 const DEFAULT_ORIGIN = 'https://www.workbuddy.ai';
 
-const warnedDefaults = new Set();
-
 /**
  * 解析国际站桌面/网页客户端版本（WorkBuddy/X-IDE-Version）
- * 优先级：凭证 intl_client_version/client_version → 环境变量 CODEBUDDY_INTL_CLIENT_VERSION → 默认夹具值
+ * 优先级：凭证 intl_client_version/client_version → 环境变量 CODEBUDDY_INTL_CLIENT_VERSION → 默认值
  * @returns {string}
  */
 export function resolveIntlClientVersion(credential) {
@@ -34,10 +39,6 @@ export function resolveIntlClientVersion(credential) {
     if (fromCred) return fromCred;
     const fromEnv = String(process.env.CODEBUDDY_INTL_CLIENT_VERSION || '').trim();
     if (fromEnv) return fromEnv;
-    if (!warnedDefaults.has('client')) {
-        warnedDefaults.add('client');
-        logger.warn(`[billing-intl] 未配置 CODEBUDDY_INTL_CLIENT_VERSION，使用默认国际站客户端版本 ${DEFAULT_INTL_CLIENT_VERSION}；若本机官方客户端已更新，请对齐版本号以免被识别为旧客户端。`);
-    }
     return DEFAULT_INTL_CLIENT_VERSION;
 }
 
@@ -60,16 +61,20 @@ export function resolveIntlCliVersion(credential) {
  */
 export function buildIntlApiUserAgent(credential) {
     const clientVersion = resolveIntlClientVersion(credential);
-    const cliVersion = resolveIntlCliVersion(credential);
-    return `WorkBuddy/${clientVersion} WorkBuddy AI/${clientVersion} CLI/${cliVersion}`;
+    // 官方桌面端签到请求只带 WorkBuddy/x.y.z（byteat 抓包对齐）；旧的三段式
+    // "WorkBuddy AI/x.y.z CLI/x.y.z" 是 5.5.2 夹具形状，容易被识别为旧客户端。
+    return `WorkBuddy/${clientVersion}`;
 }
 
-const STATUS_PATH = '/billing/meter/checkin-activity-status';
+const STATUS_PATH = '/v2/billing/meter/checkin-activity-status';
+// 旧版接口没迁移 /v2 前缀时回退；404 不算风险
+const LEGACY_STATUS_PATH = '/billing/meter/checkin-activity-status';
 const CLAIM_PATH = '/v2/billing/meter/daily-checkin';
 
 /**
  * 国际站账号风控（11140 / request illegal）或渠道指纹拦截（11-128）。
- * 命中后立即停止该账号的后续请求，不重试。
+ * kind='checkin-blocked' 是每日签到动作专属的安全风控，账号本身仍可用：
+ * 只中止本次签到，绝不能据此把账号硬禁用。
  */
 export class IntlRiskError extends Error {
     constructor(kind, message) {
@@ -162,6 +167,9 @@ function payloadBlob(payloadOrText) {
  * 国际站账号级风控：11140 / request illegal
  */
 export function isAccountRestricted(statusCode, payloadOrText) {
+    // 签到专属风控（"This check-in was blocked for security reasons"）只拦签到动作，
+    // 不是账号级封锁；账号仍能正常对话，不能据此硬禁用。
+    if (isCheckinBlocked(statusCode, payloadOrText)) return false;
     const payload = payloadOrText && typeof payloadOrText === 'object' ? payloadOrText : null;
     const code = payload ? payload.code : undefined;
     if (code === 11140 || code === '11140') return true;
@@ -183,11 +191,29 @@ export function isUnapprovedChannel(statusCode, payloadOrText) {
         .some((marker) => blob.includes(marker));
 }
 
+/**
+ * 每日签到专属的安全风控（"This check-in was blocked for security reasons"）。
+ * 上游只拦截签到动作，账号本身仍可对话；它不是账号级封锁，不能据此硬禁用账号。
+ */
+export function isCheckinBlocked(statusCode, payloadOrText) {
+    const blob = payloadBlob(payloadOrText);
+    if (!blob) return false;
+    return ['check-in was blocked', 'checkin was blocked', 'check-in blocked', 'checkin blocked', '签到被安全风控拦截', '签到被拦截']
+        .some((marker) => blob.includes(marker));
+}
+
 function checkRisk(statusCode, payload, text) {
-    if (isUnapprovedChannel(statusCode, payload || text)) {
+    const source = payload ?? text;
+    if (isUnapprovedChannel(statusCode, source)) {
         throw new IntlRiskError('channel', `WorkBuddy 国际版渠道指纹拦截（HTTP ${statusCode} / 11-128）`);
     }
-    if (isAccountRestricted(statusCode, payload || text)) {
+    // 先识别签到专属风控：上游对 daily-checkin 返回 400/11140 且文案为
+    // "This check-in was blocked for security reasons"，这不是账号级封锁，
+    // 只应作为本次签到失败提示，绝不能联动 markAccountRestricted 硬禁用。
+    if (isCheckinBlocked(statusCode, source)) {
+        throw new IntlRiskError('checkin-blocked', `今日签到被上游安全风控拦截（HTTP ${statusCode} / 11140，账号仍可用，可稍后再试）`);
+    }
+    if (isAccountRestricted(statusCode, source)) {
         throw new IntlRiskError('restricted', `WorkBuddy 国际版账号受限（HTTP ${statusCode} / 11140）`);
     }
 }
@@ -197,32 +223,57 @@ function checkRisk(statusCode, payload, text) {
  */
 export function claimLabel(code, msg) {
     const mapping = {
+        1001: '今日已领取',
+        1002: '当前账号不符合签到资格',
+        1003: '签到活动已结束',
         41000: '活动未开始或已结束',
         40901: '任务暂不可领取',
         401: '登录状态失效，请重新登录',
         40100: '登录状态失效，请重新登录',
-        11140: '账号受限，请检查账号状态'
+        11140: '签到暂被安全风控拦截，账号仍可用，请稍后再试'
     };
     return mapping[code] || msg || `code=${code}`;
 }
 
+/** 上游业务码：活动结束 / 不符合资格，不属于失败，当日无需重试 */
+const SKIP_CODES = new Set([1002, 1003, 40901, 41000]);
+
 /**
- * 签到/活跃接口请求头（官方国际版客户端 5.5.2 形状）
+ * 签到/活跃接口请求头（官方国际版桌面端形状，参考 byteat/workbuddy-global-checkin 的抓包对齐）
+ *
+ * 只发公开客户端会发的头；不伪造 X-Device-Token（官方 SDK 私有凭证），
+ * 也不发恒定派生的 X-Session-ID（L0NE-6/WorkBuddy-Daily 证实官方请求不带它，恒定值反而是网关特征）。
  */
 export function intlApiHeaders(credential, uidOverride) {
     const uid = uidOverride || resolveUid(credential);
     const clientVersion = resolveIntlClientVersion(credential);
+    const origin = intlOriginFor(credential);
+    let domain = String(credential?.domain || '').trim();
+    if (!domain) {
+        try {
+            domain = new URL(origin).host;
+        } catch {
+            domain = '';
+        }
+    }
     const headers = {
         Accept: 'application/json',
         'Content-Type': 'application/json',
         Authorization: `Bearer ${credential.bearer_token}`,
         'User-Agent': buildIntlApiUserAgent(credential),
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CodeBuddy-Request': '1',
+        'Accept-Language': 'en-US',
+        Origin: origin,
+        Referer: `${origin}/`,
+        'X-Agent-Purpose': 'conversation',
         'X-IDE-Type': 'WorkBuddy',
-        'X-IDE-Name': 'WorkBuddy AI',
+        'X-IDE-Name': 'WorkBuddy',
         'X-IDE-Version': clientVersion,
-        'X-Product': 'WorkBuddy AI'
+        'X-Product': 'WorkBuddy'
     };
     if (uid) headers['X-User-Id'] = uid;
+    if (domain) headers['X-Domain'] = domain;
     return headers;
 }
 
@@ -244,9 +295,11 @@ async function postJson(url, headers, body, timeout, retries = 3, proxyUrl = und
             } catch {
                 json = null;
             }
-            if (response.status >= 500 && response.status < 600 && attempt < retries) {
+            // 5xx 与 429/408 属于暂时性失败，退避后重试；4xx 业务错误不重试
+            const transient = (response.status >= 500 && response.status < 600) || response.status === 429 || response.status === 408;
+            if (transient && attempt < retries) {
                 last = new Error(`HTTP ${response.status}`);
-                await sleep(1000 * attempt);
+                await sleep((response.status === 429 ? 3000 : 1000) * attempt);
                 continue;
             }
             return {status: response.status, text, json};
@@ -265,6 +318,7 @@ async function postJson(url, headers, body, timeout, retries = 3, proxyUrl = und
  * 国际站接口命中 11140 账号受限时，同步把该账号在凭证管理器里硬禁用。
  * 否则签到/轮询每轮都会再次打到已受限账号（社区经验：持续撞封禁会延长封锁）。
  * 找不到凭证（例如单测临时对象）时静默跳过。
+ * 仅处理 kind==='restricted' 的账号级封锁；签到专属风控（kind==='checkin-blocked'）不在此列。
  */
 async function markRestrictedIfKnown(credential, err) {
     if (!(err instanceof IntlRiskError) || err.kind !== 'restricted') return;
@@ -303,11 +357,20 @@ async function markRestrictedIfKnown(credential, err) {
 export async function detectIntlActivity(credential) {
     const origin = intlOriginFor(credential);
     const headers = intlApiHeaders(credential);
-    const res = await postJson(origin + STATUS_PATH, headers, {}, 25000, 3, resolveProxyForCredential(credential));
+    const proxyUrl = resolveProxyForCredential(credential);
+    let res = await postJson(origin + STATUS_PATH, headers, {}, 25000, 3, proxyUrl);
+    // 旧版部署尚未迁移 /v2 前缀：/v2 返回 404 时回退旧路径。404 不算风险。
+    if (res.status === 404) {
+        res = await postJson(origin + LEGACY_STATUS_PATH, headers, {}, 25000, 3, proxyUrl);
+    }
+    // 探测只查询状态，不联动账号级硬禁用：11140 + check-in blocked 是签到风控，
+    // 而非账号封锁，误标会让本可对话的账号被踢出路由。
     try {
         checkRisk(res.status, res.json, res.text);
     } catch (err) {
-        await markRestrictedIfKnown(credential, err);
+        if (!(err instanceof IntlRiskError) || err.kind !== 'checkin-blocked') {
+            await markRestrictedIfKnown(credential, err);
+        }
         throw err;
     }
     const payload = res.json && typeof res.json === 'object' ? res.json : {};
@@ -333,11 +396,24 @@ export async function claimIntlDaily(credential) {
     try {
         checkRisk(res.status, res.json, res.text);
     } catch (err) {
+        // 签到动作被安全风控拦截（kind='checkin-blocked'）不是账号封锁：不抛错、不硬禁用，
+        // 只把本次签到作为失败结果返回。账号级封锁（restricted）仍抛错并联动硬禁用。
+        if (err instanceof IntlRiskError && err.kind === 'checkin-blocked') {
+            return {ok: false, blocked: true, message: err.message, credit: 0};
+        }
         await markRestrictedIfKnown(credential, err);
         throw err;
     }
     const payload = res.json && typeof res.json === 'object' ? res.json : {};
     const message = firstText(payload.msg, payload.message);
+    // 业务码语义（参考 Qwitch PR #20）：1001 已是已签（幂等成功）；1002/1003 活动未结束
+    // 或不符合资格按跳过处理，不当作失败重试，也不触发账号级封锁。
+    if (payload.code === 1001 || payload.code === '1001') {
+        return {ok: true, message: '今日已领取', credit: 0, code: 1001};
+    }
+    if (SKIP_CODES.has(Number(payload.code))) {
+        return {ok: false, skipped: true, message: claimLabel(Number(payload.code), message), credit: 0, code: Number(payload.code)};
+    }
     if (res.status === 200 && payload.code === 0) {
         const data = payload.data && typeof payload.data === 'object' ? payload.data : {};
         const gained = data.credit ?? data.credits ?? data.reward ?? data.amount;
@@ -362,7 +438,13 @@ export async function claimIntlDaily(credential) {
  */
 export async function queryIntlCheckinStatus(credential) {
     const status = await detectIntlActivity(credential);
-    return {active: status.active, checked: status.checked, streakDays: 0, dailyCredit: 0};
+    const data = status.data && typeof status.data === 'object' ? status.data : {};
+    return {
+        active: status.active,
+        checked: status.checked,
+        streakDays: Number(data.streak_days ?? data.streakDays) || 0,
+        dailyCredit: Number(data.daily_credit ?? data.dailyCredit) || 0
+    };
 }
 
 /**
@@ -396,6 +478,18 @@ export async function performIntlDaily(credential) {
             claimOk = claim.ok;
             claimMsg = claim.message;
             dailyCredit = claim.credit || 0;
+            // 签到专属安全风控：只标记本次风险类型，交给调用方展示提示，不影响账号路由
+            if (claim.blocked) out.risk = 'checkin-blocked';
+            if (claim.skipped) out.risk = 'skipped';
+            // 领取成功后再查一次状态确认；跟进查询失败不影响已成功的结果
+            if (claimOk) {
+                try {
+                    const latest = await detectIntlActivity(credential);
+                    if (latest.checked) claimMsg = claim.message;
+                } catch {
+                    /* 确认失败不影响领取成功 */
+                }
+            }
         } catch (err) {
             if (err instanceof IntlRiskError) {
                 return {...out, message: err.message, risk: err.kind};
@@ -407,6 +501,9 @@ export async function performIntlDaily(credential) {
         claimMsg = '今日已签到';
     } else {
         claimMsg = status.note;
+        // 活动未开放/已关闭属于「今日无需再领」的正常状态
+        out.risk = 'not-open';
+        out.skipped = true;
     }
 
     out.checked = claimOk;

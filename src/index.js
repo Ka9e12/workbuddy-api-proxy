@@ -126,10 +126,10 @@ async function runDailyAutomation(source) {
 /**
  * 初始化 CodeBuddy 服务
  *
- * 自动化任务的默认形态：**服务启动时跑一次**签到与成长日常，不注册任何系统计划任务。
- * 也不做进程内定时——正常用法是每天打开一次服务，启动即签到；签到本身按日期幂等，
- * 同一天多开几次也不会重复领奖。
+ * 自动化任务的形态：只在服务启动时跑一次签到与成长日常（与官方 CLI 一致，启动才触发），
+ * 不做进程内定时调度，也不注册任何系统计划任务。
  */
+
 function initializeCodebuddy() {
     const hasCredentials = credentialStore.hasCredentials();
     if (hasCredentials) {

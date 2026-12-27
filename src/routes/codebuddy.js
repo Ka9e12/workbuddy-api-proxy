@@ -1637,8 +1637,16 @@ async function handleCredentials(req, res, method, pathname) {
                 return;
             }
 
+            const removedFilename = String(tm.credentials?.[data.index]?.filePath || '').split(/[\\/]/).pop();
             const success = tm.deleteCredential(data.index);
             if (success) {
+                if (removedFilename) {
+                    try {
+                        credentialStore.purgeAccountWindows([removedFilename]);
+                    } catch (purgeErr) {
+                        logger.warn(`[CodeBuddy] 清理已删除账号的窗口残留失败: ${purgeErr.message}`);
+                    }
+                }
                 sendJson(res, 200, {message: `Credential #${data.index + 1} deleted successfully`});
             } else {
                 sendOpenAIError(res, 400, 'Invalid index or failed to delete credential');

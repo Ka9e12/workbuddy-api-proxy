@@ -582,7 +582,6 @@ export async function checkinAllDomestic({force = false, onItem, shouldStop} = {
     const credentials = [...getDomesticCredentials(), ...getIntlCredentials()];
     const results = [];
     const touched = new Set();
-
     // 回调只用于进度回填，任何异常都不能中断签到流程
     const emit = (result, index) => {
         if (typeof onItem !== 'function') return;
@@ -696,7 +695,6 @@ export async function queryAllBillingStatus() {
             lastCheckinResult: rec.lastCheckinResult || null,
             error: null
         };
-
         try {
             const summary = await queryCredits(cred);
             entry.remaining = summary.remaining;
